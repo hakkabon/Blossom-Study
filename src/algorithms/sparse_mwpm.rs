@@ -417,6 +417,11 @@ impl SparseBlossomSolver {
             }
 
             let mut d = i128::MAX;
+            for u in 1..=self.n {
+                if self.s[self.st[u]] == 0 {
+                    d = d.min(self.lab[u]);
+                }
+            }
             for b in (self.n + 1)..=self.n_x {
                 if self.st[b] == b && self.s[b] == 1 {
                     d = d.min(self.lab[b] / 2);
@@ -435,19 +440,14 @@ impl SparseBlossomSolver {
                 }
             }
 
-            if d == i128::MAX {
+            if d == i128::MAX || d < 0 {
                 return false;
             }
 
             self.dual_updates += 1;
             for u in 1..=self.n {
                 match self.s[self.st[u]] {
-                    0 => {
-                        if self.lab[u] <= d {
-                            return false;
-                        }
-                        self.lab[u] -= d;
-                    }
+                    0 => self.lab[u] -= d,
                     1 => self.lab[u] += d,
                     _ => {}
                 }
@@ -474,10 +474,22 @@ impl SparseBlossomSolver {
                     }
                 }
             }
-            for b in (self.n + 1)..=self.n_x {
-                if self.st[b] == b && self.s[b] == 1 && self.lab[b] == 0 {
-                    self.expand_blossom(b);
+            let mut expanded_inner = false;
+            loop {
+                let mut expanded_pass = false;
+                for b in (self.n + 1)..=self.n_x {
+                    if self.st[b] == b && self.s[b] == 1 && self.lab[b] == 0 {
+                        self.expand_blossom(b);
+                        expanded_pass = true;
+                        expanded_inner = true;
+                    }
                 }
+                if !expanded_pass {
+                    break;
+                }
+            }
+            if d == 0 && !expanded_inner && self.q.is_empty() {
+                return false;
             }
         }
     }

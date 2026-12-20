@@ -8,9 +8,10 @@ mod common;
 
 use blossom_study::graph::{Edge, Graph};
 use blossom_study::{
-    MatchingResult, blossom_engine_minimum_weight_perfect_matching,
-    duan_minimum_weight_perfect_matching, minimum_weight_perfect_matching,
-    sparse_minimum_weight_perfect_matching,
+    MatchingResult,
+    algorithms::{SparseBlossomSolver, SparseEdge},
+    blossom_engine_minimum_weight_perfect_matching, duan_minimum_weight_perfect_matching,
+    minimum_weight_perfect_matching, sparse_minimum_weight_perfect_matching,
 };
 use common::assert_perfect_matching;
 
@@ -185,4 +186,53 @@ fn fractional_dense_and_planted_sparse_cases() {
             }
         }
     }
+}
+
+#[test]
+fn baseline_80_vertex_false_infeasibility_graphs_are_solved_by_all_weighted_solvers() {
+    let fixtures = [
+        (
+            "n80-d0.2-run2",
+            include_str!(
+                "../bench/profiles/2026-11-12-baseline/failures/blossom-engine-n80-d0.2-w1_100-run2.json"
+            ),
+        ),
+        (
+            "n80-d1.0-run1",
+            include_str!(
+                "../bench/profiles/2026-11-12-baseline/failures/blossom-engine-n80-d1.0-w1_100-run1.json"
+            ),
+        ),
+    ];
+
+    for (label, raw) in fixtures {
+        let instance: Graph = serde_json::from_str(raw)
+            .unwrap_or_else(|error| panic!("{label}: failed to deserialize fixture: {error}"));
+        let expected = minimum_weight_perfect_matching(&instance)
+            .unwrap_or_else(|error| panic!("{label}: baseline failed: {error}"))
+            .total_weight;
+
+        for (name, solve) in SOLVERS.into_iter().skip(1) {
+            let result =
+                solve(&instance).unwrap_or_else(|error| panic!("{label}, {name}: {error}"));
+            assert_perfect_matching(&instance, &result);
+            assert_eq!(result.total_weight, expected, "{label}, {name}");
+        }
+    }
+}
+
+#[test]
+fn sparse_solver_allows_outer_vertex_dual_to_reach_zero() {
+    // Direct maximum-weight matching where an outer vertex reaches dual 0 on a
+    // tight dual step: edges (0,1)=10, (1,2)=20, (2,3)=15 (1-based: 1-2, 2-3, 3-4)
+    // yield max weight 10 + 15 = 25 (vs single center edge 20).
+    let n = 4;
+    let mut adj = vec![Vec::new(); n + 1];
+    for (idx, &(u, v, w)) in [(1, 2, 10_i128), (2, 3, 20), (3, 4, 15)].iter().enumerate() {
+        adj[u].push(SparseEdge::new(u, v, idx, w).unwrap());
+        adj[v].push(SparseEdge::new(v, u, idx, w).unwrap());
+    }
+    let mut solver = SparseBlossomSolver::new(n, adj);
+    let mate = solver.solve();
+    assert_eq!(mate, vec![Some(1), Some(0), Some(3), Some(2)]);
 }

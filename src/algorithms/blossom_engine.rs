@@ -549,18 +549,30 @@ impl PrimalDualSolver {
 
             // A zero-dual Inner blossom ceases to be active in the laminar
             // dual family and must be expanded before the search continues.
-            for blossom in (self.n + 1)..=self.highest_slot {
-                if self.top[blossom] == blossom
-                    && self.label[blossom] == Label::Inner
-                    && self.dual[blossom] == 0
-                {
-                    self.expand_blossom(blossom);
+            // Loop to a fixed point in case expanding a higher-slot blossom
+            // exposes a nested zero-dual Inner blossom at a lower slot.
+            let mut expanded_inner = false;
+            loop {
+                let mut expanded_pass = false;
+                for blossom in (self.n + 1)..=self.highest_slot {
+                    if self.top[blossom] == blossom
+                        && self.label[blossom] == Label::Inner
+                        && self.dual[blossom] == 0
+                    {
+                        self.expand_blossom(blossom);
+                        expanded_pass = true;
+                        expanded_inner = true;
+                    }
+                }
+                if !expanded_pass {
+                    break;
                 }
             }
 
-            // A zero dual adjustment with no primal event would repeat the same
-            // state forever.  It also certifies that this stage cannot augment.
-            if change == 0 && self.queue.is_empty() {
+            // A zero dual adjustment with no primal event (neither queued Outer
+            // vertices nor expanded zero-dual Inner blossoms) would repeat the
+            // same state forever and certifies that this stage cannot augment.
+            if change == 0 && !expanded_inner && self.queue.is_empty() {
                 return false;
             }
         }
