@@ -83,6 +83,10 @@ pub struct GabowHeuristic {
     root_of: Vec<usize>,
     vis_token: usize,
     vis: Vec<usize>,
+    scratch_marks: Vec<usize>,
+    scratch_token: usize,
+    committed: Vec<bool>,
+    neighbors: Vec<Vec<usize>>,
 
     // Metrics
     iterations: usize,
@@ -94,6 +98,17 @@ impl GabowHeuristic {
     /// Create a new solver initialized with an empty matching.
     pub fn new(graph: &Graph) -> Self {
         let n = graph.n;
+        let mut neighbors = vec![Vec::new(); n];
+        for edge in &graph.edges {
+            if edge.u < n && edge.v < n && edge.u != edge.v {
+                neighbors[edge.u].push(edge.v);
+                neighbors[edge.v].push(edge.u);
+            }
+        }
+        for list in &mut neighbors {
+            list.sort_unstable();
+            list.dedup();
+        }
         Self {
             n,
             mate: vec![None; n],
@@ -105,10 +120,23 @@ impl GabowHeuristic {
             root_of: (0..n).collect(),
             vis_token: 0,
             vis: vec![0; n],
+            scratch_marks: vec![0; n],
+            scratch_token: 0,
+            committed: vec![false; n],
+            neighbors,
             iterations: 0,
             augmentations: 0,
             blossoms_created: 0,
         }
+    }
+
+    fn next_scratch_token(&mut self) -> usize {
+        self.scratch_token = self.scratch_token.wrapping_add(1);
+        if self.scratch_token == 0 {
+            self.scratch_marks.fill(0);
+            self.scratch_token = 1;
+        }
+        self.scratch_token
     }
 
     /// Create a solver initialized with a pre-existing valid matching.
@@ -225,10 +253,10 @@ impl GabowHeuristic {
         while let Some(u) = queue.pop_front() {
             let u_lvl = self.level[u];
 
-            if let Some(shortest) = shortest_aug_len {
-                if u_lvl >= shortest {
-                    break;
-                }
+            if let Some(shortest) = shortest_aug_len
+                && u_lvl >= shortest
+            {
+                break;
             }
 
             for &edge_idx in graph.adj_edges(u) {
@@ -365,11 +393,12 @@ impl GabowHeuristic {
 
     pub fn phase2_augment(
         &mut self,
-        graph: &Graph,
+        _graph: &Graph,
         target_len: usize,
         candidate_bridges: &[(usize, usize, usize)],
     ) -> usize {
-        let mut committed = vec![false; self.n];
+        let mut committed = std::mem::take(&mut self.committed);
+        committed.fill(false);
         let mut augmentations = 0;
 
         for &(_edge_idx, u, v) in candidate_bridges {
@@ -418,8 +447,7 @@ impl GabowHeuristic {
             let mut full_path: Vec<usize> = path_u.iter().rev().copied().collect();
             full_path.extend_from_slice(&path_v);
 
-            if full_path.len() == target_len + 1 && self.is_valid_augmenting_path(graph, &full_path)
-            {
+            if full_path.len() == target_len + 1 && self.is_valid_augmenting_path(&full_path) {
                 self.apply_path_augmentation(&full_path);
                 for &w in &full_path {
                     committed[w] = true;
@@ -428,6 +456,7 @@ impl GabowHeuristic {
             }
         }
 
+        self.committed = committed;
         augmentations
     }
 
@@ -466,13 +495,13 @@ impl GabowHeuristic {
     /// partner), which `mark_blossom` never modifies.  The path therefore
     /// follows the original BFS tree through the blossom interior, producing
     /// a correctly alternating path.
-    fn trace_to_root(&self, mut curr: usize, committed: &[bool]) -> Option<Vec<usize>> {
+    fn trace_to_root(&mut self, mut curr: usize, committed: &[bool]) -> Option<Vec<usize>> {
+        let token = self.next_scratch_token();
         let mut path = vec![curr];
-        let mut seen = vec![false; self.n];
         if committed[curr] {
             return None;
         }
-        seen[curr] = true;
+        self.scratch_marks[curr] = token;
         loop {
             // Step 1: from outer vertex, follow the MATCHED edge to inner partner.
             // In an alternating path starting at an outer vertex, the edge
@@ -481,11 +510,11 @@ impl GabowHeuristic {
                 Some(p) => p,
                 None => return Some(path), // curr is an exposed root
             };
-            if committed[partner] || seen[partner] {
+            if committed[partner] || self.scratch_marks[partner] == token {
                 return None;
             }
             path.push(partner);
-            seen[partner] = true;
+            self.scratch_marks[partner] = token;
 
             // Step 2: from inner vertex, follow p[partner] — the UNMATCHED
             // edge that originally discovered `partner` during BFS.  This
@@ -494,11 +523,11 @@ impl GabowHeuristic {
             if parent == usize::MAX {
                 return None; // matched partner has no path to an exposed root
             }
-            if committed[parent] || seen[parent] {
+            if committed[parent] || self.scratch_marks[parent] == token {
                 return None;
             }
             path.push(parent);
-            seen[parent] = true;
+            self.scratch_marks[parent] = token;
             curr = parent;
         }
     }
@@ -572,23 +601,23 @@ impl GabowHeuristic {
         0
     }
 
-    fn is_valid_augmenting_path(&self, graph: &Graph, path: &[usize]) -> bool {
-        if path.len() < 2 || path.len() % 2 != 0 {
+    fn is_valid_augmenting_path(&mut self, path: &[usize]) -> bool {
+        if path.len() < 2 || !path.len().is_multiple_of(2) {
             return false;
         }
         if self.mate[path[0]].is_some() || self.mate[*path.last().unwrap()].is_some() {
             return false;
         }
-        let mut seen = vec![false; self.n];
+        let token = self.next_scratch_token();
         for &v in path {
-            if v >= self.n || seen[v] {
+            if v >= self.n || self.scratch_marks[v] == token {
                 return false;
             }
-            seen[v] = true;
+            self.scratch_marks[v] = token;
         }
         for (i, pair) in path.windows(2).enumerate() {
             let (u, v) = (pair[0], pair[1]);
-            if graph.edge_index(u, v).is_none() {
+            if self.neighbors[u].binary_search(&v).is_err() {
                 return false;
             }
             let is_matched = self.mate[u] == Some(v);
@@ -617,12 +646,12 @@ impl GabowHeuristic {
             if scanned[u] {
                 continue;
             }
-            if let Some(v) = self.mate[u] {
-                if let Some(edge_idx) = graph.edge_index(u, v) {
-                    edges.push(edge_idx);
-                    scanned[u] = true;
-                    scanned[v] = true;
-                }
+            if let Some(v) = self.mate[u]
+                && let Some(edge_idx) = graph.edge_index(u, v)
+            {
+                edges.push(edge_idx);
+                scanned[u] = true;
+                scanned[v] = true;
             }
         }
 

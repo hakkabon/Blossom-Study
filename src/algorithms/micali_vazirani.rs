@@ -51,7 +51,7 @@
 use crate::algorithms::{MatchingMetadata, MatchingResult};
 use crate::graph::Graph;
 use blossom_dsu::UnionFind;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::fmt;
 use std::time::Instant;
@@ -264,6 +264,20 @@ pub enum DdfsResult {
     Redundant,
 }
 
+struct PetalSearchContext<'a> {
+    graph: &'a Graph,
+    bridge_index: usize,
+    base: usize,
+    seen: &'a mut [bool],
+    path: &'a mut Vec<usize>,
+}
+
+struct HalfPathContext<'a> {
+    graph: &'a Graph,
+    seen: &'a mut [bool],
+    backward: &'a mut Vec<usize>,
+}
+
 /// Complete state for the phased Micali–Vazirani maximum-cardinality matching algorithm.
 #[derive(Clone, Debug)]
 pub struct MicaliVazirani {
@@ -272,6 +286,8 @@ pub struct MicaliVazirani {
     edge_signature: Vec<(usize, usize)>,
     phase: Phase,
     mate: Vec<Option<usize>>,
+    /// Edge index for each currently matched vertex pair.
+    mate_edge: Vec<Option<usize>>,
     /// Shortest even-length alternating walk from an exposed root.
     even_level: Vec<Option<usize>>,
     /// Shortest odd-length alternating walk from an exposed root.
@@ -303,6 +319,15 @@ pub struct MicaliVazirani {
     committed_in_aug: Vec<bool>,
     /// Destructive DDFS predecessor edge scan pointer per vertex (preserves prop edges for augmentation).
     ddfs_pred_ptr: Vec<usize>,
+    /// Reusable log of predecessor scan-pointer advances in the current DDFS.
+    ddfs_advances: Vec<usize>,
+
+    /// Reusable validation membership timestamps.
+    scratch_marks: RefCell<Vec<u32>>,
+    scratch_epoch: Cell<u32>,
+    /// Reusable seen buffers for recursive reconstruction and path search.
+    scratch_flags_a: RefCell<Vec<bool>>,
+    scratch_flags_b: RefCell<Vec<bool>>,
 
     /// Aggregate metrics across all phases.
     iterations: usize,
@@ -321,6 +346,7 @@ impl MicaliVazirani {
             edge_signature: edge_signature(graph),
             phase: Phase::Ready,
             mate: vec![None; n],
+            mate_edge: vec![None; n],
             even_level: vec![None; n],
             odd_level: vec![None; n],
             min_level: vec![None; n],
@@ -339,6 +365,11 @@ impl MicaliVazirani {
             level_queues: vec![VecDeque::new(); 2 * n + 4],
             committed_in_aug: vec![false; n],
             ddfs_pred_ptr: vec![0; n],
+            ddfs_advances: Vec::new(),
+            scratch_marks: RefCell::new(vec![0; n]),
+            scratch_epoch: Cell::new(0),
+            scratch_flags_a: RefCell::new(vec![false; n]),
+            scratch_flags_b: RefCell::new(vec![false; n]),
             iterations: 0,
             total_augmentations: 0,
             total_blossoms_created: 0,
@@ -356,21 +387,32 @@ impl MicaliVazirani {
             return Err(MicaliVaziraniError::InvalidMatching);
         }
         for (u, &m) in mate.iter().enumerate() {
-            if let Some(v) = m {
-                if v >= n || v == u || mate[v] != Some(u) {
-                    return Err(MicaliVaziraniError::InvalidMatching);
-                }
-                let edge_exists = graph.adj_edges(u).iter().any(|&e_idx| {
-                    let edge = &graph.edges[e_idx];
-                    (edge.u == u && edge.v == v) || (edge.u == v && edge.v == u)
-                });
-                if !edge_exists {
-                    return Err(MicaliVaziraniError::InvalidMatching);
-                }
+            if let Some(v) = m
+                && (v >= n || v == u || mate[v] != Some(u))
+            {
+                return Err(MicaliVaziraniError::InvalidMatching);
+            }
+        }
+        let mut mate_edge = vec![None; n];
+        for (u, &m) in mate.iter().enumerate() {
+            let Some(v) = m else { continue };
+            if u < v {
+                let edge_idx = graph
+                    .adj_edges(u)
+                    .iter()
+                    .copied()
+                    .find(|&edge_idx| {
+                        let edge = &graph.edges[edge_idx];
+                        (edge.u == u && edge.v == v) || (edge.u == v && edge.v == u)
+                    })
+                    .ok_or(MicaliVaziraniError::InvalidMatching)?;
+                mate_edge[u] = Some(edge_idx);
+                mate_edge[v] = Some(edge_idx);
             }
         }
         let mut solver = Self::new(graph);
         solver.mate = mate;
+        solver.mate_edge = mate_edge;
         Ok(solver)
     }
 
@@ -560,13 +602,13 @@ impl MicaliVazirani {
 
         while current_level <= max_possible_level {
             // Stop early if bottleneck tenacity L is found and current level exceeds (L - 1) / 2
-            if let Some(bottleneck) = self.bottleneck_tenacity {
-                if 2 * current_level + 1 > bottleneck {
-                    break;
-                }
+            if let Some(bottleneck) = self.bottleneck_tenacity
+                && 2 * current_level + 1 > bottleneck
+            {
+                break;
             }
 
-            let is_even_level = current_level % 2 == 0;
+            let is_even_level = current_level.is_multiple_of(2);
 
             // 1. Process vertices queued at current_level
             while let Some(u) = self.level_queues[current_level].pop_front() {
@@ -617,14 +659,13 @@ impl MicaliVazirani {
                         // In particular, two odd-level-one vertices reached
                         // from distinct free roots can be joined this way.
                         if self.min_level[v].is_some_and(|level| level < next_lvl) {
-                            if let Some(edge_idx) = graph.edge_index(u, v)
+                            if let Some(edge_idx) = self.mate_edge[u]
                                 && let Some(tenacity) = self.bridge_tenacity(graph, edge_idx)
+                                && !bridge_queued[edge_idx]
                             {
-                                if !bridge_queued[edge_idx] {
-                                    bridge_queued[edge_idx] = true;
-                                    tenacity_queue.push(edge_idx, tenacity);
-                                    self.bridges.push(edge_idx);
-                                }
+                                bridge_queued[edge_idx] = true;
+                                tenacity_queue.push(edge_idx, tenacity);
+                                self.bridges.push(edge_idx);
                             }
                             // FIX (Defect 4): Even if bridge_tenacity returned
                             // None (because odd_level[v] is not yet set), the
@@ -664,16 +705,16 @@ impl MicaliVazirani {
                             if self.min_level[v].is_none() {
                                 self.min_level[v] = Some(next_lvl);
                             }
-                            if let Some(edge_idx) = graph.edge_index(u, v) {
+                            if let Some(edge_idx) = self.mate_edge[u] {
                                 self.predecessor[v].push(edge_idx);
                             }
                             if next_lvl < self.level_queues.len() {
                                 self.level_queues[next_lvl].push_back(v);
                             }
-                        } else if self.even_level[v] == Some(next_lvl) {
-                            if let Some(edge_idx) = graph.edge_index(u, v) {
-                                self.predecessor[v].push(edge_idx);
-                            }
+                        } else if self.even_level[v] == Some(next_lvl)
+                            && let Some(edge_idx) = self.mate_edge[u]
+                        {
+                            self.predecessor[v].push(edge_idx);
                         }
                     }
                 }
@@ -690,10 +731,10 @@ impl MicaliVazirani {
                 tenacity_queue.pop_min();
 
                 // Stop if bridge exceeds known bottleneck tenacity
-                if let Some(bottleneck) = self.bottleneck_tenacity {
-                    if tenacity > bottleneck {
-                        break;
-                    }
+                if let Some(bottleneck) = self.bottleneck_tenacity
+                    && tenacity > bottleneck
+                {
+                    break;
                 }
 
                 match self.ddfs(graph, edge_idx, tenacity) {
@@ -717,37 +758,36 @@ impl MicaliVazirani {
 
                         // Assign MAX levels and dynamically enqueue activated vertices
                         for &w in &cycle_vertices {
-                            if let Some(min_lvl) = self.min_level[w] {
-                                if tenacity >= min_lvl {
-                                    let new_max = tenacity - min_lvl;
-                                    let is_higher =
-                                        self.max_level[w].is_none_or(|old| new_max > old);
-                                    if is_higher {
-                                        self.max_level[w] = Some(new_max);
-                                    }
-                                    self.petal_by_vertex[w] = Some(petal_id);
-                                    if !self.petals_by_vertex[w].contains(&petal_id) {
-                                        self.petals_by_vertex[w].push(petal_id);
-                                    }
+                            if let Some(min_lvl) = self.min_level[w]
+                                && tenacity >= min_lvl
+                            {
+                                let new_max = tenacity - min_lvl;
+                                let is_higher = self.max_level[w].is_none_or(|old| new_max > old);
+                                if is_higher {
+                                    self.max_level[w] = Some(new_max);
+                                }
+                                self.petal_by_vertex[w] = Some(petal_id);
+                                if !self.petals_by_vertex[w].contains(&petal_id) {
+                                    self.petals_by_vertex[w].push(petal_id);
+                                }
 
-                                    let mut enqueued = false;
-                                    if new_max % 2 == 0 {
-                                        if self.even_level[w].is_none_or(|old| new_max < old) {
-                                            self.even_level[w] = Some(new_max);
-                                            enqueued = true;
-                                        }
-                                    } else if self.odd_level[w].is_none_or(|old| new_max < old) {
-                                        self.odd_level[w] = Some(new_max);
+                                let mut enqueued = false;
+                                if new_max.is_multiple_of(2) {
+                                    if self.even_level[w].is_none_or(|old| new_max < old) {
+                                        self.even_level[w] = Some(new_max);
                                         enqueued = true;
                                     }
+                                } else if self.odd_level[w].is_none_or(|old| new_max < old) {
+                                    self.odd_level[w] = Some(new_max);
+                                    enqueued = true;
+                                }
 
-                                    // Dynamic propagation through blossom
-                                    if enqueued
-                                        && new_max > current_level
-                                        && new_max < self.level_queues.len()
-                                    {
-                                        self.level_queues[new_max].push_back(w);
-                                    }
+                                // Dynamic propagation through blossom
+                                if enqueued
+                                    && new_max > current_level
+                                    && new_max < self.level_queues.len()
+                                {
+                                    self.level_queues[new_max].push_back(w);
                                 }
                             }
                         }
@@ -842,10 +882,10 @@ impl MicaliVazirani {
         }
 
         while let Some((edge_idx, tenacity)) = queue.pop_min() {
-            if let Some(min_aug_tenacity) = self.bottleneck_tenacity {
-                if tenacity > min_aug_tenacity {
-                    break;
-                }
+            if let Some(min_aug_tenacity) = self.bottleneck_tenacity
+                && tenacity > min_aug_tenacity
+            {
+                break;
             }
 
             match self.ddfs(graph, edge_idx, tenacity) {
@@ -915,7 +955,8 @@ impl MicaliVazirani {
         // A caller-supplied tenacity is not itself a certificate. Reject an
         // edge whose currently known parity levels disagree with it before
         // mutating the petal partition or predecessor scan pointers.
-        if self.bridge_tenacity(graph, bridge_index) != Some(tenacity) || tenacity % 2 == 0 {
+        if self.bridge_tenacity(graph, bridge_index) != Some(tenacity) || tenacity.is_multiple_of(2)
+        {
             return DdfsResult::Redundant;
         }
         let edge = &graph.edges[bridge_index];
@@ -926,29 +967,29 @@ impl MicaliVazirani {
             return DdfsResult::Redundant;
         }
 
-        // A bridge can have several predecessor choices. Before contracting
-        // anything, try to produce an actual simple, alternating path of the
-        // prescribed tenacity through this bridge. A single arbitrary DDFS
-        // predecessor branch may meet at a blossom base even though another
-        // branch reaches a distinct exposed root (the four-vertex path is the
-        // smallest example). This certificate search prioritizes correctness;
-        // its cost is not covered by the claimed MV linear-per-phase bound.
-        if let Some(path) =
-            self.certified_augmenting_path(graph, bridge_index, tenacity, &vec![false; graph.n])
+        // Fast path: try to reconstruct an actual simple alternating path of
+        // the prescribed tenacity through this bridge without invoking the
+        // exhaustive half-path enumeration.
+        if let Some(path) = self.reconstruct_augmenting_path(graph, bridge_index)
+            && self.valid_augmenting_path(
+                graph,
+                bridge_index,
+                tenacity,
+                &self.committed_in_aug,
+                &path,
+            )
         {
-            let (left_path, right_path) = self.path_halves_around_bridge(&path, edge.u, edge.v);
-            return DdfsResult::AugmentingPath {
-                bridge_edge: bridge_index,
-                root_left: *left_path.last().expect("certified path has a left root"),
-                root_right: *right_path.last().expect("certified path has a right root"),
-                left_path,
-                right_path,
-            };
+            return self.augmenting_path_result(graph, bridge_index, path);
         }
         if self.search_budget_exhausted() {
             return DdfsResult::SearchBudgetExceeded;
         }
 
+        // Run the cheap lockstep predecessor traversal before falling back to
+        // the expensive certificate search. The traversal only reads/advances
+        // predecessor pointers; if it finds a cycle or runs out of branches,
+        // the exact augmenting-path certificate is still checked first because
+        // a bridge with both a petal and an augmenting path must augment.
         self.ddfs_epoch += 1;
         let epoch = self.ddfs_epoch;
 
@@ -963,6 +1004,9 @@ impl MicaliVazirani {
 
         let mut path_u = vec![curr_u];
         let mut path_v = vec![curr_v];
+        // Record predecessor-pointer advances so a later exact certificate
+        // success leaves the scan pointers as they were before this DDFS.
+        self.ddfs_advances.clear();
 
         let mut u_active = true;
         let mut v_active = true;
@@ -971,6 +1015,7 @@ impl MicaliVazirani {
             // Step Search Left
             if u_active {
                 if let Some(pred) = self.advance_ddfs_step(graph, curr_u) {
+                    self.ddfs_advances.push(curr_u);
                     let base_pred = self.find_petal_base(pred);
                     path_u.push(base_pred);
 
@@ -985,6 +1030,18 @@ impl MicaliVazirani {
                                 if w != base_pred {
                                     cycle_vertices.push(w);
                                 }
+                            }
+                            if let Some(path) = self.enumerate_certified_augmenting_path(
+                                graph,
+                                bridge_index,
+                                tenacity,
+                                &self.committed_in_aug,
+                            ) {
+                                self.rewind_ddfs_steps();
+                                return self.augmenting_path_result(graph, bridge_index, path);
+                            }
+                            if self.search_budget_exhausted() {
+                                return DdfsResult::SearchBudgetExceeded;
                             }
                             if let Some((actual_base, cycle_vertices)) = self.certified_petal_cycle(
                                 graph,
@@ -1021,6 +1078,7 @@ impl MicaliVazirani {
             // Step Search Right (alternating lockstep)
             if v_active {
                 if let Some(pred) = self.advance_ddfs_step(graph, curr_v) {
+                    self.ddfs_advances.push(curr_v);
                     let base_pred = self.find_petal_base(pred);
                     path_v.push(base_pred);
 
@@ -1035,6 +1093,18 @@ impl MicaliVazirani {
                                 if w != base_pred {
                                     cycle_vertices.push(w);
                                 }
+                            }
+                            if let Some(path) = self.enumerate_certified_augmenting_path(
+                                graph,
+                                bridge_index,
+                                tenacity,
+                                &self.committed_in_aug,
+                            ) {
+                                self.rewind_ddfs_steps();
+                                return self.augmenting_path_result(graph, bridge_index, path);
+                            }
+                            if self.search_budget_exhausted() {
+                                return DdfsResult::SearchBudgetExceeded;
                             }
                             if let Some((actual_base, cycle_vertices)) = self.certified_petal_cycle(
                                 graph,
@@ -1069,9 +1139,21 @@ impl MicaliVazirani {
             }
 
             // Exhausting two arbitrary predecessor branches is not by itself
-            // an augmenting-path certificate. The certified search above
-            // already tried every compatible branch through this bridge.
+            // an augmenting-path certificate. Check the exact certificate
+            // first, then try to lift the remaining frontier into a petal.
             if !u_active && !v_active {
+                if let Some(path) = self.enumerate_certified_augmenting_path(
+                    graph,
+                    bridge_index,
+                    tenacity,
+                    &self.committed_in_aug,
+                ) {
+                    self.rewind_ddfs_steps();
+                    return self.augmenting_path_result(graph, bridge_index, path);
+                }
+                if self.search_budget_exhausted() {
+                    return DdfsResult::SearchBudgetExceeded;
+                }
                 if let Some((actual_base, cycle_vertices)) =
                     self.certified_petal_cycle(graph, bridge_index, tenacity, curr_u, Vec::new())
                 {
@@ -1091,6 +1173,31 @@ impl MicaliVazirani {
         }
     }
 
+    fn rewind_ddfs_steps(&mut self) {
+        for index in 0..self.ddfs_advances.len() {
+            let vertex = self.ddfs_advances[index];
+            self.ddfs_pred_ptr[vertex] -= 1;
+        }
+        self.ddfs_advances.clear();
+    }
+
+    fn augmenting_path_result(
+        &self,
+        graph: &Graph,
+        bridge_index: usize,
+        path: Vec<usize>,
+    ) -> DdfsResult {
+        let edge = &graph.edges[bridge_index];
+        let (left_path, right_path) = self.path_halves_around_bridge(&path, edge.u, edge.v);
+        DdfsResult::AugmentingPath {
+            bridge_edge: bridge_index,
+            root_left: *left_path.last().expect("certified path has a left root"),
+            root_right: *right_path.last().expect("certified path has a right root"),
+            left_path,
+            right_path,
+        }
+    }
+
     /// Check the explicit odd cycle before treating it as a contracted petal.
     /// In particular, a DSU representative sequence that skips internal edges
     /// of a nested blossom is *not* silently accepted as a cycle in G.
@@ -1101,22 +1208,30 @@ impl MicaliVazirani {
         base: usize,
         cycle: &[usize],
     ) -> bool {
-        if cycle.len() < 3 || cycle.len() % 2 == 0 || !cycle.contains(&base) {
+        if cycle.len() < 3 || cycle.len().is_multiple_of(2) || !cycle.contains(&base) {
             return false;
         }
-        let mut seen = vec![false; graph.n];
-        for &vertex in cycle {
-            if vertex >= graph.n || seen[vertex] {
-                return false;
+        let epoch = self.next_validation_epoch();
+        {
+            let mut seen = self.scratch_marks.borrow_mut();
+            for &vertex in cycle {
+                if vertex >= graph.n || seen[vertex] == epoch {
+                    return false;
+                }
+                seen[vertex] = epoch;
             }
-            seen[vertex] = true;
         }
         let bridge = &graph.edges[bridge_index];
         let mut contains_bridge = false;
         for i in 0..cycle.len() {
             let u = cycle[i];
             let v = cycle[(i + 1) % cycle.len()];
-            if graph.edge_index(u, v).is_none() {
+            let edge_exists = if self.mate[u] == Some(v) {
+                self.mate_edge[u].is_some()
+            } else {
+                graph.is_adjacent(u, v)
+            };
+            if !edge_exists {
                 return false;
             }
             if (u == bridge.u && v == bridge.v) || (u == bridge.v && v == bridge.u) {
@@ -1170,16 +1285,16 @@ impl MicaliVazirani {
             if self.search_budget_exhausted() {
                 return None;
             }
-            if cand != suggested_base {
-                if let Some(cycle) = self.try_certified_petal_cycle_with_base(
+            if cand != suggested_base
+                && let Some(cycle) = self.try_certified_petal_cycle_with_base(
                     graph,
                     bridge_index,
                     tenacity,
                     cand,
                     &[],
-                ) {
-                    return Some((cand, cycle));
-                }
+                )
+            {
+                return Some((cand, cycle));
             }
         }
 
@@ -1212,10 +1327,10 @@ impl MicaliVazirani {
         base: usize,
         representative_cycle: &[usize],
     ) -> Option<Vec<usize>> {
-        let base_distance =
-            self.even_level[base].or_else(|| self.min_level[base].filter(|&l| l % 2 == 0))?;
+        let base_distance = self.even_level[base]
+            .or_else(|| self.min_level[base].filter(|&l| l.is_multiple_of(2)))?;
         let cycle_len = tenacity.checked_sub(base_distance.checked_mul(2)?)?;
-        if cycle_len < 3 || cycle_len % 2 == 0 || cycle_len > graph.n {
+        if cycle_len < 3 || cycle_len.is_multiple_of(2) || cycle_len > graph.n {
             return None;
         }
         if representative_cycle.len() == cycle_len
@@ -1223,36 +1338,32 @@ impl MicaliVazirani {
         {
             return Some(representative_cycle.to_vec());
         }
-        let mut seen = vec![false; graph.n];
+        let mut seen = self.scratch_flags_a.borrow_mut();
+        seen.fill(false);
         seen[base] = true;
         let mut path = vec![base];
-        self.find_petal_cycle(
+        let mut search = PetalSearchContext {
             graph,
             bridge_index,
             base,
-            base,
-            cycle_len,
-            false,
-            &mut seen,
-            &mut path,
-        )
+            seen: &mut seen[..],
+            path: &mut path,
+        };
+        self.find_petal_cycle(&mut search, base, cycle_len, false)
     }
 
     fn find_petal_cycle(
         &self,
-        graph: &Graph,
-        bridge_index: usize,
-        base: usize,
+        search: &mut PetalSearchContext<'_>,
         current: usize,
         edges_remaining: usize,
         expect_matched: bool,
-        seen: &mut [bool],
-        path: &mut Vec<usize>,
     ) -> Option<Vec<usize>> {
         if !self.consume_search_node() {
             return None;
         }
-        let bridge = &graph.edges[bridge_index];
+        let graph = search.graph;
+        let bridge = &graph.edges[search.bridge_index];
         for &edge_index in graph.adj_edges(current) {
             if self.search_budget_exhausted() {
                 return None;
@@ -1263,34 +1374,29 @@ impl MicaliVazirani {
                 continue;
             }
             if edges_remaining == 1 {
-                if next != base {
+                if next != search.base {
                     continue;
                 }
-                let contains_bridge = path.windows(2).any(|pair| {
+                let contains_bridge = search.path.windows(2).any(|pair| {
                     (pair[0] == bridge.u && pair[1] == bridge.v)
                         || (pair[0] == bridge.v && pair[1] == bridge.u)
-                }) || (current == bridge.u && base == bridge.v)
-                    || (current == bridge.v && base == bridge.u);
-                if contains_bridge && self.valid_petal_cycle(graph, bridge_index, base, path) {
-                    return Some(path.clone());
+                }) || (current == bridge.u && search.base == bridge.v)
+                    || (current == bridge.v && search.base == bridge.u);
+                if contains_bridge
+                    && self.valid_petal_cycle(graph, search.bridge_index, search.base, search.path)
+                {
+                    return Some(search.path.clone());
                 }
-            } else if next != base && !seen[next] {
-                seen[next] = true;
-                path.push(next);
-                if let Some(cycle) = self.find_petal_cycle(
-                    graph,
-                    bridge_index,
-                    base,
-                    next,
-                    edges_remaining - 1,
-                    !expect_matched,
-                    seen,
-                    path,
-                ) {
+            } else if next != search.base && !search.seen[next] {
+                search.seen[next] = true;
+                search.path.push(next);
+                if let Some(cycle) =
+                    self.find_petal_cycle(search, next, edges_remaining - 1, !expect_matched)
+                {
                     return Some(cycle);
                 }
-                path.pop();
-                seen[next] = false;
+                search.path.pop();
+                search.seen[next] = false;
             }
         }
         None
@@ -1309,12 +1415,12 @@ impl MicaliVazirani {
 
     fn assign_petal_max_levels(&mut self, vertices: &[usize], tenacity: usize) {
         for &v in vertices {
-            if let Some(min_lvl) = self.min_level[v] {
-                if tenacity >= min_lvl {
-                    let new_max = tenacity - min_lvl;
-                    if self.max_level[v].is_none_or(|old| new_max > old) {
-                        self.max_level[v] = Some(new_max);
-                    }
+            if let Some(min_lvl) = self.min_level[v]
+                && tenacity >= min_lvl
+            {
+                let new_max = tenacity - min_lvl;
+                if self.max_level[v].is_none_or(|old| new_max > old) {
+                    self.max_level[v] = Some(new_max);
                 }
             }
         }
@@ -1393,7 +1499,7 @@ impl MicaliVazirani {
                         });
                     }
                     self.ensure_search_budget()?;
-                    self.apply_augmentation(&path);
+                    self.apply_augmentation(graph, &path);
                     augmentations += 1;
                 }
             }
@@ -1412,6 +1518,7 @@ impl MicaliVazirani {
             return None;
         }
         let upper = maximum_length.min(graph.n.saturating_sub(1));
+        let mut seen = self.scratch_flags_a.borrow_mut();
         for length in (1..=upper).step_by(2) {
             if self.search_budget_exhausted() {
                 return None;
@@ -1423,7 +1530,7 @@ impl MicaliVazirani {
                 if self.mate[root].is_some() {
                     continue;
                 }
-                let mut seen = vec![false; graph.n];
+                seen.fill(false);
                 seen[root] = true;
                 let mut path = vec![root];
                 if self.find_exact_augmenting_path(graph, root, length, false, &mut seen, &mut path)
@@ -1497,7 +1604,8 @@ impl MicaliVazirani {
         let edge = &graph.edges[bridge_index];
         let (u, v) = (edge.u, edge.v);
 
-        let mut visited_u = vec![false; self.vertex_count];
+        let mut visited_u = self.scratch_flags_a.borrow_mut();
+        visited_u.fill(false);
         visited_u[u] = true;
         visited_u[v] = true;
 
@@ -1506,9 +1614,11 @@ impl MicaliVazirani {
         // edge parity or it will reuse the bridge as an ordinary matched step.
         let bridge_is_matched = self.mate[u] == Some(v);
         let path_u = self.find_path_to_root(graph, u, !bridge_is_matched, &mut visited_u)?;
+        drop(visited_u);
 
         // Ensure path_v is vertex-disjoint from path_u
-        let mut visited_v = vec![false; self.vertex_count];
+        let mut visited_v = self.scratch_flags_b.borrow_mut();
+        visited_v.fill(false);
         for &w in &path_u {
             visited_v[w] = true;
         }
@@ -1548,12 +1658,23 @@ impl MicaliVazirani {
         tenacity: usize,
         forbidden: &[bool],
     ) -> Option<Vec<usize>> {
-        if let Some(path) = self.reconstruct_augmenting_path(graph, bridge_index) {
-            if self.valid_augmenting_path(graph, bridge_index, tenacity, forbidden, &path) {
-                return Some(path);
-            }
+        if let Some(path) = self.reconstruct_augmenting_path(graph, bridge_index)
+            && self.valid_augmenting_path(graph, bridge_index, tenacity, forbidden, &path)
+        {
+            return Some(path);
         }
+        self.enumerate_certified_augmenting_path(graph, bridge_index, tenacity, forbidden)
+    }
 
+    /// Exhaustive half-path enumeration for an augmenting certificate through
+    /// the bridge when the predecessor reconstruction did not produce one.
+    fn enumerate_certified_augmenting_path(
+        &self,
+        graph: &Graph,
+        bridge_index: usize,
+        tenacity: usize,
+        forbidden: &[bool],
+    ) -> Option<Vec<usize>> {
         let bridge = graph.edges.get(bridge_index)?;
         let (u, v) = (bridge.u, bridge.v);
         let bridge_matched = self.mate[u] == Some(v);
@@ -1570,51 +1691,47 @@ impl MicaliVazirani {
             return None;
         }
 
-        let mut seen_u = forbidden.to_vec();
+        let mut seen_u = self.scratch_flags_a.borrow_mut();
+        seen_u.fill(false);
+        for (slot, &blocked) in seen_u.iter_mut().zip(forbidden) {
+            *slot = blocked;
+        }
         seen_u[u] = true;
         seen_u[v] = true;
         let mut backward_u = vec![u];
         let mut answer = None;
-        self.enumerate_half_paths(
+        let mut search_u = HalfPathContext {
             graph,
-            u,
-            u_length,
-            !bridge_matched,
-            &mut seen_u,
-            &mut backward_u,
-            &mut |half_u| {
-                let mut seen_v = forbidden.to_vec();
-                for &vertex in half_u {
-                    seen_v[vertex] = true;
+            seen: &mut seen_u[..],
+            backward: &mut backward_u,
+        };
+        self.enumerate_half_paths(&mut search_u, u, u_length, !bridge_matched, &mut |half_u| {
+            let mut seen_v = self.scratch_flags_b.borrow_mut();
+            seen_v.fill(false);
+            for (slot, &blocked) in seen_v.iter_mut().zip(forbidden) {
+                *slot = blocked;
+            }
+            for &vertex in half_u {
+                seen_v[vertex] = true;
+            }
+            seen_v[v] = true;
+            let mut backward_v = vec![v];
+            let mut search_v = HalfPathContext {
+                graph,
+                seen: &mut seen_v[..],
+                backward: &mut backward_v,
+            };
+            self.enumerate_half_paths(&mut search_v, v, v_length, !bridge_matched, &mut |half_v| {
+                let mut path: Vec<usize> = half_u.iter().rev().copied().collect();
+                path.extend_from_slice(half_v);
+                if self.valid_augmenting_path(graph, bridge_index, tenacity, forbidden, &path) {
+                    answer = Some(path);
+                    true
+                } else {
+                    false
                 }
-                seen_v[v] = true;
-                let mut backward_v = vec![v];
-                self.enumerate_half_paths(
-                    graph,
-                    v,
-                    v_length,
-                    !bridge_matched,
-                    &mut seen_v,
-                    &mut backward_v,
-                    &mut |half_v| {
-                        let mut path: Vec<usize> = half_u.iter().rev().copied().collect();
-                        path.extend_from_slice(half_v);
-                        if self.valid_augmenting_path(
-                            graph,
-                            bridge_index,
-                            tenacity,
-                            forbidden,
-                            &path,
-                        ) {
-                            answer = Some(path);
-                            true
-                        } else {
-                            false
-                        }
-                    },
-                )
-            },
-        );
+            })
+        });
         answer
     }
 
@@ -1623,45 +1740,38 @@ impl MicaliVazirani {
     /// the status of the next edge while walking backwards.
     fn enumerate_half_paths<F: FnMut(&[usize]) -> bool>(
         &self,
-        graph: &Graph,
+        search: &mut HalfPathContext<'_>,
         current: usize,
         remaining: usize,
         expect_matched: bool,
-        seen: &mut [bool],
-        backward: &mut Vec<usize>,
         on_root: &mut F,
     ) -> bool {
         if !self.consume_search_node() {
             return false;
         }
         if remaining == 0 {
-            return self.mate[current].is_none() && on_root(backward);
+            return self.mate[current].is_none() && on_root(search.backward);
         }
+        let graph = search.graph;
         for &edge_index in graph.adj_edges(current) {
             if self.search_budget_exhausted() {
                 return false;
             }
             let edge = &graph.edges[edge_index];
             let next = if edge.u == current { edge.v } else { edge.u };
-            if next == current || seen[next] || (self.mate[current] == Some(next)) != expect_matched
+            if next == current
+                || search.seen[next]
+                || (self.mate[current] == Some(next)) != expect_matched
             {
                 continue;
             }
-            seen[next] = true;
-            backward.push(next);
-            if self.enumerate_half_paths(
-                graph,
-                next,
-                remaining - 1,
-                !expect_matched,
-                seen,
-                backward,
-                on_root,
-            ) {
+            search.seen[next] = true;
+            search.backward.push(next);
+            if self.enumerate_half_paths(search, next, remaining - 1, !expect_matched, on_root) {
                 return true;
             }
-            backward.pop();
-            seen[next] = false;
+            search.backward.pop();
+            search.seen[next] = false;
         }
         false
     }
@@ -1674,16 +1784,25 @@ impl MicaliVazirani {
         forbidden: &[bool],
         path: &[usize],
     ) -> bool {
-        if tenacity >= graph.n || path.len() != tenacity + 1 || path.len() < 2 || tenacity % 2 == 0
+        if tenacity >= graph.n
+            || path.len() != tenacity + 1
+            || path.len() < 2
+            || tenacity.is_multiple_of(2)
         {
             return false;
         }
-        let mut seen = vec![false; graph.n];
-        for &vertex in path {
-            if vertex >= graph.n || forbidden[vertex] || seen[vertex] {
-                return false;
+        let epoch = self.next_validation_epoch();
+        {
+            let mut seen = self.scratch_marks.borrow_mut();
+            for &vertex in path {
+                if vertex >= graph.n
+                    || forbidden.get(vertex).copied().unwrap_or(true)
+                    || seen[vertex] == epoch
+                {
+                    return false;
+                }
+                seen[vertex] = epoch;
             }
-            seen[vertex] = true;
         }
         if self.mate[path[0]].is_some() || self.mate[*path.last().unwrap()].is_some() {
             return false;
@@ -1692,7 +1811,16 @@ impl MicaliVazirani {
         let mut includes_bridge = false;
         for (index, pair) in path.windows(2).enumerate() {
             let (u, v) = (pair[0], pair[1]);
-            if graph.edge_index(u, v).is_none() || (self.mate[u] == Some(v)) != (index % 2 == 1) {
+            let matched = self.mate[u] == Some(v);
+            if (index % 2 == 1) != matched {
+                return false;
+            }
+            let edge_exists = if matched {
+                self.mate_edge[u].is_some()
+            } else {
+                graph.is_adjacent(u, v)
+            };
+            if !edge_exists {
                 return false;
             }
             if (u == bridge.u && v == bridge.v) || (u == bridge.v && v == bridge.u) {
@@ -1910,12 +2038,17 @@ impl MicaliVazirani {
     }
 
     /// Augments the matching along a path, flipping matched and unmatched edges.
-    fn apply_augmentation(&mut self, path: &[usize]) {
+    fn apply_augmentation(&mut self, graph: &Graph, path: &[usize]) {
         for chunk in path.chunks_exact(2) {
             let u = chunk[0];
             let v = chunk[1];
+            let edge_index = graph
+                .edge_index(u, v)
+                .expect("certified augmenting path edges exist in the graph");
             self.mate[u] = Some(v);
             self.mate[v] = Some(u);
+            self.mate_edge[u] = Some(edge_index);
+            self.mate_edge[v] = Some(edge_index);
         }
         for &w in path {
             self.committed_in_aug[w] = true;
@@ -1931,6 +2064,19 @@ impl MicaliVazirani {
             return Err(MicaliVaziraniError::GraphChanged);
         }
         Ok(())
+    }
+
+    fn next_validation_epoch(&self) -> u32 {
+        let next = self.scratch_epoch.get().wrapping_add(1);
+        if next == 0 {
+            // `scratch_marks` starts zeroed, so reset before reusing epoch 1.
+            self.scratch_marks.borrow_mut().fill(0);
+            self.scratch_epoch.set(1);
+            1
+        } else {
+            self.scratch_epoch.set(next);
+            next
+        }
     }
 
     fn consume_search_node(&self) -> bool {
@@ -2042,18 +2188,12 @@ impl MicaliVazirani {
 
     fn build_matching_result(&self, graph: &Graph, start_time: Instant) -> MatchingResult {
         let mut edges = Vec::new();
-        let mut scanned = vec![false; self.vertex_count];
-
         for u in 0..self.vertex_count {
-            if scanned[u] {
-                continue;
-            }
-            if let Some(v) = self.mate[u] {
-                if let Some(edge_idx) = graph.edge_index(u, v) {
-                    edges.push(edge_idx);
-                    scanned[u] = true;
-                    scanned[v] = true;
-                }
+            if let Some(v) = self.mate[u]
+                && u < v
+                && let Some(edge_idx) = self.mate_edge[u]
+            {
+                edges.push(edge_idx);
             }
         }
 

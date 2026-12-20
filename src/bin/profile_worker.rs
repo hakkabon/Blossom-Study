@@ -32,8 +32,8 @@ fn main() -> Result<()> {
     let result = match args.solver.as_str() {
         "fast-blossom" => Ok(FastBlossomMatching::max_cardinality_matching(&graph)),
         "gabow-heuristic" => Ok(gabow_heuristic_matching(&graph)),
-        "gabow-weighted-approach" => Ok(gabow_maximum_cardinality_matching(&graph)),
-        "mehlhorn-nobahari" => Ok(mn_maximum_cardinality_matching(&graph)),
+        "gabow-weighted-approach" => gabow_maximum_cardinality_matching(&graph),
+        "mehlhorn-nobahari" => mn_maximum_cardinality_matching(&graph),
         "micali-vazirani" => MicaliVazirani::new(&graph)
             .max_cardinality_matching(&graph)
             .map_err(|error| error.to_string()),

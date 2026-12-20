@@ -10,7 +10,12 @@
 //! and should be benchmarked before describing the implementation as strictly
 //! sub-cubic or strictly `O(V + E)` in all intermediate states.
 
-use crate::algorithms::mwpm::{WeightScaler, filter_edges};
+use crate::algorithms::mwpm::{
+    cardinality_bonus, empty_matching_result, ensure_even_vertex_count,
+    ensure_no_isolated_vertices, ensure_nonempty_filtered_edges, ensure_perfect_mates,
+    filter_edges, matching_total_weight, reconstruct_matched_edges, scale_edge_weights,
+    scaled_cost_bounds, transformed_edge_weight,
+};
 use crate::algorithms::{MatchingMetadata, MatchingResult};
 use crate::graph::Graph;
 use std::collections::{HashMap, VecDeque};
@@ -68,6 +73,8 @@ pub struct SparseBlossomSolver {
     flower: Vec<Vec<usize>>,
     parent: Vec<usize>,
     best_edge: Vec<HashMap<usize, SparseEdge>>,
+    scratch_edges: Vec<SparseEdge>,
+    scratch_edge_entries: Vec<(usize, SparseEdge)>,
     q: VecDeque<usize>,
     t: usize,
     pub iterations: usize,
@@ -95,6 +102,8 @@ impl SparseBlossomSolver {
             flower: vec![Vec::new(); sz],
             parent: vec![0; sz],
             best_edge: (0..sz).map(|_| HashMap::new()).collect(),
+            scratch_edges: Vec::new(),
+            scratch_edge_entries: Vec::new(),
             q: VecDeque::new(),
             t: 0,
             iterations: 0,
@@ -134,8 +143,11 @@ impl SparseBlossomSolver {
     fn set_slack(&mut self, x: usize) {
         self.slack[x] = 0;
         self.slack_edge[x] = None;
-        let incident_edges: Vec<SparseEdge> = self.best_edge[x].values().copied().collect();
-        for e in incident_edges {
+        self.scratch_edges.clear();
+        self.scratch_edges
+            .extend(self.best_edge[x].values().copied());
+        for i in 0..self.scratch_edges.len() {
+            let e = self.scratch_edges[i];
             let u = e.u as usize;
             let v = e.v as usize;
             let tree_endpoint = if self.s[self.st[u]] == 0 && self.st[u] != x {
@@ -294,9 +306,11 @@ impl SparseBlossomSolver {
         let mut mi = 0;
         while mi < self.flower[b].len() {
             let xs = self.flower[b][mi];
-            let incident_edges: Vec<(usize, SparseEdge)> =
-                self.best_edge[xs].iter().map(|(&x, &e)| (x, e)).collect();
-            for (x, gxsx) in incident_edges {
+            self.scratch_edge_entries.clear();
+            self.scratch_edge_entries
+                .extend(self.best_edge[xs].iter().map(|(&x, &e)| (x, e)));
+            for i in 0..self.scratch_edge_entries.len() {
+                let (x, gxsx) = self.scratch_edge_entries[i];
                 let gbx = self.get_edge(b, x);
                 if gbx.is_none() || self.e_delta(gxsx) < self.e_delta(gbx.unwrap()) {
                     self.set_edge(b, x, gxsx);
@@ -540,20 +554,10 @@ impl SparseBlossomSolver {
 
 /// Solves Minimum-Weight Perfect Matching on `graph` using the sparse sub-cubic algorithm.
 pub fn sparse_minimum_weight_perfect_matching(graph: &Graph) -> Result<MatchingResult, String> {
-    if !graph.n.is_multiple_of(2) {
-        return Err(format!(
-            "a perfect matching requires an even number of vertices (graph has n = {})",
-            graph.n
-        ));
-    }
+    ensure_even_vertex_count(graph.n)?;
 
     if graph.n == 0 {
-        return Ok(MatchingResult {
-            edges: Vec::new(),
-            total_weight: 0.0,
-            is_perfect: true,
-            metadata: MatchingMetadata::default(),
-        });
+        return Ok(empty_matching_result());
     }
 
     u32::try_from(graph.n)
@@ -561,52 +565,15 @@ pub fn sparse_minimum_weight_perfect_matching(graph: &Graph) -> Result<MatchingR
 
     let start = Instant::now();
 
-    // 1. Validate and filter edges
+    // 1. Validate, filter, and structurally screen edges
     let filtered_edges = filter_edges(graph)?;
-    if filtered_edges.is_empty() {
-        return Err(format!(
-            "graph (n = {}, m = {}) has no edges available for matching",
-            graph.n,
-            graph.edges.len()
-        ));
-    }
-
-    // Check vertex degrees: every vertex must have at least one incident edge
-    let mut degree = vec![0usize; graph.n];
-    for e in &filtered_edges {
-        degree[e.u] += 1;
-        degree[e.v] += 1;
-    }
-    if let Some((v, _)) = degree.iter().enumerate().find(|&(_, &d)| d == 0) {
-        return Err(format!(
-            "graph has no perfect matching: vertex {v} has degree 0 (isolated)"
-        ));
-    }
+    ensure_nonempty_filtered_edges(graph, &filtered_edges)?;
+    ensure_no_isolated_vertices(graph, &filtered_edges)?;
 
     // 2. Exact scaling to integers
-    let weights: Vec<f64> = filtered_edges.iter().map(|e| e.weight).collect();
-    let scaler = WeightScaler::new(&weights);
-
-    let mut scaled_edges: Vec<(usize, usize, usize, i128)> =
-        Vec::with_capacity(filtered_edges.len());
-    for e in &filtered_edges {
-        let scaled_cost = scaler.to_integer(e.weight)?;
-        scaled_edges.push((e.u, e.v, e.original_index, scaled_cost));
-    }
-
-    let (min_cost, max_cost) = scaled_edges.iter().fold(
-        (i128::MAX, i128::MIN),
-        |(min_cost, max_cost), &(_, _, _, cost)| (min_cost.min(cost), max_cost.max(cost)),
-    );
-
-    let k =
-        i128::try_from(graph.n / 2).map_err(|_| "vertex count exceeds i128 limit".to_string())?;
-
-    let cardinality_bonus = max_cost
-        .checked_sub(min_cost)
-        .and_then(|range| range.checked_mul(k))
-        .and_then(|value| value.checked_add(1))
-        .ok_or_else(|| "edge-weight range is too large to represent in i128".to_string())?;
+    let scaled_costs = scale_edge_weights(&filtered_edges)?;
+    let (min_cost, max_cost) = scaled_cost_bounds(&scaled_costs);
+    let cardinality_bonus = cardinality_bonus(graph.n, min_cost, max_cost)?;
 
     // Ensure the weight arithmetic during dual updates cannot overflow i128.
     // The maximum lab value is w_max ≈ cardinality_bonus; dual deltas are at most w_max,
@@ -619,12 +586,12 @@ pub fn sparse_minimum_weight_perfect_matching(graph: &Graph) -> Result<MatchingR
 
     // 3. Build sparse adjacency list (1-indexed for solver)
     let mut adj = vec![Vec::new(); graph.n + 1];
-    for (u, v, orig_idx, cost) in scaled_edges {
-        let weight: i128 = cardinality_bonus - (cost - min_cost);
-        let e1 = SparseEdge::new(u + 1, v + 1, orig_idx, weight)?;
-        let e2 = SparseEdge::new(v + 1, u + 1, orig_idx, weight)?;
-        adj[u + 1].push(e1);
-        adj[v + 1].push(e2);
+    for (edge, &cost) in filtered_edges.iter().zip(&scaled_costs) {
+        let weight = transformed_edge_weight(cardinality_bonus, min_cost, cost)?;
+        let e1 = SparseEdge::new(edge.u + 1, edge.v + 1, edge.original_index, weight)?;
+        let e2 = SparseEdge::new(edge.v + 1, edge.u + 1, edge.original_index, weight)?;
+        adj[edge.u + 1].push(e1);
+        adj[edge.v + 1].push(e2);
     }
 
     // 4. Solve using SparseBlossomSolver
@@ -632,32 +599,17 @@ pub fn sparse_minimum_weight_perfect_matching(graph: &Graph) -> Result<MatchingR
     let mate = solver.solve();
 
     // Verify perfect matching
-    if mate.iter().any(Option::is_none) {
-        let unmatched_count = mate.iter().filter(|m| m.is_none()).count();
-        return Err(format!(
-            "graph does not have a perfect matching: {unmatched_count} of {} vertices could not be matched",
-            graph.n
-        ));
-    }
+    ensure_perfect_mates(graph.n, &mate)?;
 
     // 5. Reconstruct matched edges
-    let mut matched_edges = Vec::with_capacity(graph.n / 2);
-    for (u, partner) in mate.into_iter().enumerate() {
-        let v = partner.expect("all partners verified");
-        if u < v {
-            let position = filtered_edges
-                .binary_search_by_key(&(u, v), |edge| (edge.u, edge.v))
-                .map_err(|_| format!("internal error: matched edge ({u}, {v}) not found"))?;
-            matched_edges.push(filtered_edges[position].original_index);
-        }
-    }
-
-    matched_edges.sort_unstable();
-
-    let total_weight: f64 = matched_edges
-        .iter()
-        .map(|&idx| graph.edges[idx].weight_or_one())
-        .sum();
+    let matched_edges = reconstruct_matched_edges(
+        &filtered_edges,
+        mate.iter()
+            .enumerate()
+            .filter_map(|(u, &partner)| partner.map(|v| (u, v))),
+        |u, v| format!("internal error: matched edge ({u}, {v}) not found"),
+    )?;
+    let total_weight = matching_total_weight(graph, &matched_edges);
 
     Ok(MatchingResult {
         edges: matched_edges,

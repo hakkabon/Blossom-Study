@@ -6,7 +6,10 @@
 
 use super::{
     MatchingMetadata, MatchingResult,
-    mwpm::{WeightScaler, filter_edges},
+    mwpm::{
+        ensure_even_vertex_count, filter_edges, matching_total_weight, reconstruct_matched_edges,
+        scale_edge_weights,
+    },
 };
 use crate::graph::Graph;
 use std::time::Instant;
@@ -20,17 +23,11 @@ fn gcd(mut a: i128, mut b: i128) -> i128 {
 
 /// Minimum-weight perfect matching via integer scaling and the DPS solver.
 pub fn duan_minimum_weight_perfect_matching(graph: &Graph) -> Result<MatchingResult, String> {
-    if !graph.n.is_multiple_of(2) {
-        return Err("a perfect matching requires an even number of vertices".into());
-    }
+    ensure_even_vertex_count(graph.n)
+        .map_err(|_| "a perfect matching requires an even number of vertices".to_string())?;
     let start = Instant::now();
     let filtered = filter_edges(graph)?;
-    let weights: Vec<f64> = filtered.iter().map(|e| e.weight).collect();
-    let scaler = WeightScaler::new(&weights);
-    let scaled: Vec<i128> = weights
-        .iter()
-        .map(|&w| scaler.to_integer(w))
-        .collect::<Result<_, _>>()?;
+    let scaled = scale_edge_weights(&filtered)?;
     let unit = scaled
         .iter()
         .try_fold(0_i128, |unit, &cost| {
@@ -59,18 +56,10 @@ pub fn duan_minimum_weight_perfect_matching(graph: &Graph) -> Result<MatchingRes
         },
     )
     .map_err(|error| error.to_string())?;
-    let mut selected = Vec::with_capacity(graph.n / 2);
-    for (u, v) in solved.pairs() {
-        let index = filtered
-            .binary_search_by_key(&(u, v), |e| (e.u, e.v))
-            .map_err(|_| format!("Duan solver returned absent edge ({u}, {v})"))?;
-        selected.push(filtered[index].original_index);
-    }
-    selected.sort_unstable();
-    let total_weight = selected
-        .iter()
-        .map(|&i| graph.edges[i].weight_or_one())
-        .sum();
+    let selected = reconstruct_matched_edges(&filtered, solved.pairs(), |u, v| {
+        format!("Duan solver returned absent edge ({u}, {v})")
+    })?;
+    let total_weight = matching_total_weight(graph, &selected);
     let result = MatchingResult {
         is_perfect: selected.len() * 2 == graph.n,
         edges: selected,

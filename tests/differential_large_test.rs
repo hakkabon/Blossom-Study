@@ -169,7 +169,8 @@ fn check_cardinality(graph: &Graph) -> Result<(), Failure> {
     let oracle = (graph.n <= 18).then(|| cardinality_oracle(graph));
     let mut baseline = None;
     for solver in GENERAL_CARDINALITY_SOLVERS {
-        let result = (solver.solve)(graph);
+        let result = (solver.solve)(graph)
+            .map_err(|error| Failure::new(format!("cardinality-error:{}", solver.name), error))?;
         result
             .validate(graph)
             .map_err(|error| Failure::new(format!("invalid:{}", solver.name), error))?;
@@ -185,7 +186,9 @@ fn check_cardinality(graph: &Graph) -> Result<(), Failure> {
     Ok(())
 }
 
-const WEIGHTED: [(&str, fn(&Graph) -> Result<MatchingResult, String>); 4] = [
+type WeightedSolver = (&'static str, fn(&Graph) -> Result<MatchingResult, String>);
+
+const WEIGHTED: [WeightedSolver; 4] = [
     ("primal-dual", minimum_weight_perfect_matching),
     (
         "blossom-engine",

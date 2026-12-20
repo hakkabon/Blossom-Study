@@ -115,14 +115,16 @@ fn minimum_weight_oracle(costs: &[Vec<Option<f64>>]) -> Option<f64> {
         best
     }
 
-    if costs.len() % 2 != 0 {
+    if !costs.len().is_multiple_of(2) {
         return None;
     }
     let mut memo = vec![None; 1 << costs.len()];
     solve((1 << costs.len()) - 1, costs, &mut memo)
 }
 
-fn weighted_solvers() -> [(&'static str, fn(&Graph) -> Result<MatchingResult, String>); 3] {
+type WeightedSolver = (&'static str, fn(&Graph) -> Result<MatchingResult, String>);
+
+fn weighted_solvers() -> [WeightedSolver; 3] {
     [
         ("primal-dual", minimum_weight_perfect_matching),
         (

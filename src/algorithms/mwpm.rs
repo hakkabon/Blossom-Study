@@ -144,28 +144,22 @@ pub fn filter_edges(graph: &Graph) -> Result<Vec<FilteredEdge>, String> {
     Ok(candidates)
 }
 
-/// Solves Minimum-Weight Perfect Matching on `graph`.
-pub fn minimum_weight_perfect_matching(graph: &Graph) -> Result<MatchingResult, String> {
-    if !graph.n.is_multiple_of(2) {
-        return Err(format!(
-            "a perfect matching requires an even number of vertices (graph has n = {})",
-            graph.n
-        ));
+/// Rejects graphs with an odd number of vertices.
+pub fn ensure_even_vertex_count(n: usize) -> Result<(), String> {
+    if n.is_multiple_of(2) {
+        Ok(())
+    } else {
+        Err(format!(
+            "a perfect matching requires an even number of vertices (graph has n = {n})"
+        ))
     }
+}
 
-    if graph.n == 0 {
-        return Ok(MatchingResult {
-            edges: Vec::new(),
-            total_weight: 0.0,
-            is_perfect: true,
-            metadata: MatchingMetadata::default(),
-        });
-    }
-
-    let start = Instant::now();
-
-    // 1. Validate and filter edges
-    let filtered_edges = filter_edges(graph)?;
+/// Rejects a filtered edge list that has no usable non-loop edges.
+pub fn ensure_nonempty_filtered_edges(
+    graph: &Graph,
+    filtered_edges: &[FilteredEdge],
+) -> Result<(), String> {
     if filtered_edges.is_empty() {
         return Err(format!(
             "graph (n = {}, m = {}) has no edges available for matching",
@@ -173,84 +167,176 @@ pub fn minimum_weight_perfect_matching(graph: &Graph) -> Result<MatchingResult, 
             graph.edges.len()
         ));
     }
+    Ok(())
+}
 
-    // Check vertex degrees: every vertex must have at least one incident edge
+/// Rejects graphs where some vertex has no incident usable edge.
+pub fn ensure_no_isolated_vertices(
+    graph: &Graph,
+    filtered_edges: &[FilteredEdge],
+) -> Result<(), String> {
     let mut degree = vec![0usize; graph.n];
-    for e in &filtered_edges {
-        degree[e.u] += 1;
-        degree[e.v] += 1;
+    for edge in filtered_edges {
+        degree[edge.u] += 1;
+        degree[edge.v] += 1;
     }
-    if let Some((v, _)) = degree.iter().enumerate().find(|&(_, &d)| d == 0) {
+    if let Some((vertex, _)) = degree.iter().enumerate().find(|&(_, &d)| d == 0) {
         return Err(format!(
-            "graph has no perfect matching: vertex {v} has degree 0 (isolated)"
+            "graph has no perfect matching: vertex {vertex} has degree 0 (isolated)"
         ));
     }
+    Ok(())
+}
 
-    // 2. Exact scaling to integers
-    let weights: Vec<f64> = filtered_edges.iter().map(|e| e.weight).collect();
+/// Filters a graph's edges and checks that a perfect matching is not already
+/// ruled out by missing or isolated edges.
+pub fn validated_mwpm_edges(graph: &Graph) -> Result<Vec<FilteredEdge>, String> {
+    let filtered_edges = filter_edges(graph)?;
+    ensure_nonempty_filtered_edges(graph, &filtered_edges)?;
+    ensure_no_isolated_vertices(graph, &filtered_edges)?;
+    Ok(filtered_edges)
+}
+
+/// Scales all filtered edge weights to exact common-unit `i128` integers.
+pub fn scale_edge_weights(filtered_edges: &[FilteredEdge]) -> Result<Vec<i128>, String> {
+    let weights: Vec<f64> = filtered_edges.iter().map(|edge| edge.weight).collect();
     let scaler = WeightScaler::new(&weights);
+    weights
+        .into_iter()
+        .map(|weight| scaler.to_integer(weight))
+        .collect()
+}
 
-    let mut scaled_edges: Vec<(usize, usize, usize, i128)> =
-        Vec::with_capacity(filtered_edges.len());
-    for e in &filtered_edges {
-        let scaled_cost = scaler.to_integer(e.weight)?;
-        scaled_edges.push((e.u, e.v, e.original_index, scaled_cost));
+/// Returns the minimum and maximum scaled edge cost.
+pub fn scaled_cost_bounds(scaled_costs: &[i128]) -> (i128, i128) {
+    scaled_costs
+        .iter()
+        .copied()
+        .fold((i128::MAX, i128::MIN), |(minimum, maximum), cost| {
+            (minimum.min(cost), maximum.max(cost))
+        })
+}
+
+/// Computes the cardinality-dominating bonus for transformed edge weights.
+pub fn cardinality_bonus(
+    vertex_count: usize,
+    minimum_cost: i128,
+    maximum_cost: i128,
+) -> Result<i128, String> {
+    let pairs = i128::try_from(vertex_count / 2)
+        .map_err(|_| "vertex count exceeds i128 limit".to_string())?;
+    maximum_cost
+        .checked_sub(minimum_cost)
+        .and_then(|range| range.checked_mul(pairs))
+        .and_then(|value| value.checked_add(1))
+        .ok_or_else(|| "edge-weight range is too large to represent in i128".to_string())
+}
+
+/// Converts a scaled edge cost into a cardinality-dominating maximization weight.
+pub fn transformed_edge_weight(
+    bonus: i128,
+    minimum_cost: i128,
+    cost: i128,
+) -> Result<i128, String> {
+    cost.checked_sub(minimum_cost)
+        .and_then(|shifted| bonus.checked_sub(shifted))
+        .ok_or_else(|| "edge-weight transformation underflowed".to_string())
+}
+
+/// Rejects mate arrays that leave at least one vertex unmatched.
+pub fn ensure_perfect_mates(n: usize, mates: &[Option<usize>]) -> Result<(), String> {
+    let unmatched_count = mates.iter().filter(|mate| mate.is_none()).count();
+    if unmatched_count != 0 {
+        return Err(format!(
+            "graph does not have a perfect matching: {unmatched_count} of {n} vertices could not be matched"
+        ));
+    }
+    Ok(())
+}
+
+/// Maps matched vertex pairs back to sorted original edge indices.
+pub fn reconstruct_matched_edges(
+    filtered_edges: &[FilteredEdge],
+    pairs: impl IntoIterator<Item = (usize, usize)>,
+    absent_edge_error: impl Fn(usize, usize) -> String,
+) -> Result<Vec<usize>, String> {
+    let mut matched_edges = Vec::new();
+    for (u, v) in pairs {
+        if u >= v {
+            continue;
+        }
+        let position = filtered_edges
+            .binary_search_by_key(&(u, v), |edge| (edge.u, edge.v))
+            .map_err(|_| absent_edge_error(u, v))?;
+        matched_edges.push(filtered_edges[position].original_index);
+    }
+    matched_edges.sort_unstable();
+    Ok(matched_edges)
+}
+
+/// Sums the original floating-point weights of selected edges.
+pub fn matching_total_weight(graph: &Graph, matched_edges: &[usize]) -> f64 {
+    matched_edges
+        .iter()
+        .map(|&index| graph.edges[index].weight_or_one())
+        .sum()
+}
+
+/// Result for the empty graph, whose perfect matching is trivially empty.
+pub fn empty_matching_result() -> MatchingResult {
+    MatchingResult {
+        edges: Vec::new(),
+        total_weight: 0.0,
+        is_perfect: true,
+        metadata: MatchingMetadata::default(),
+    }
+}
+
+/// Solves Minimum-Weight Perfect Matching on `graph`.
+pub fn minimum_weight_perfect_matching(graph: &Graph) -> Result<MatchingResult, String> {
+    ensure_even_vertex_count(graph.n)?;
+
+    if graph.n == 0 {
+        return Ok(empty_matching_result());
     }
 
-    let (min_cost, max_cost) = scaled_edges.iter().fold(
-        (i128::MAX, i128::MIN),
-        |(min_cost, max_cost), &(_, _, _, cost)| (min_cost.min(cost), max_cost.max(cost)),
-    );
+    let start = Instant::now();
+
+    // 1. Validate, filter, and structurally screen edges
+    let filtered_edges = validated_mwpm_edges(graph)?;
+
+    // 2. Exact scaling to integers
+    let scaled_costs = scale_edge_weights(&filtered_edges)?;
+    let (min_cost, max_cost) = scaled_cost_bounds(&scaled_costs);
 
     // Cardinality bonus ensures any perfect matching strictly dominates any non-perfect matching
-    let k =
-        i128::try_from(graph.n / 2).map_err(|_| "vertex count exceeds i128 limit".to_string())?;
-
-    let cardinality_bonus = max_cost
-        .checked_sub(min_cost)
-        .and_then(|range| range.checked_mul(k))
-        .and_then(|value| value.checked_add(1))
-        .ok_or_else(|| "edge-weight range is too large to represent in i128".to_string())?;
+    let cardinality_bonus = cardinality_bonus(graph.n, min_cost, max_cost)?;
 
     // 3. Build transformed weight matrix for integer blossom solver
     let mut transformed = vec![0_i128; graph.n * graph.n];
 
-    for (u, v, _, cost) in scaled_edges {
-        let weight = cardinality_bonus - (cost - min_cost);
-        transformed[u * graph.n + v] = weight;
-        transformed[v * graph.n + u] = weight;
+    for (edge, &cost) in filtered_edges.iter().zip(&scaled_costs) {
+        let weight = transformed_edge_weight(cardinality_bonus, min_cost, cost)?;
+        transformed[edge.u * graph.n + edge.v] = weight;
+        transformed[edge.v * graph.n + edge.u] = weight;
     }
 
     // 4. Solve maximum weight matching via integer_blossom
     let mate = integer_blossom::max_weight_matching(&transformed, graph.n);
 
     // Verify perfect matching
-    if mate.iter().any(Option::is_none) {
-        let unmatched_count = mate.iter().filter(|m| m.is_none()).count();
-        return Err(format!(
-            "graph does not have a perfect matching: {unmatched_count} of {} vertices could not be matched",
-            graph.n
-        ));
-    }
+    ensure_perfect_mates(graph.n, &mate)?;
 
     // 5. Reconstruct matched edges
-    let mut matched_edges = Vec::with_capacity(graph.n / 2);
-    for (u, partner) in mate.into_iter().enumerate() {
-        let v = partner.expect("all partners verified");
-        if u < v {
-            let position = filtered_edges
-                .binary_search_by_key(&(u, v), |edge| (edge.u, edge.v))
-                .map_err(|_| format!("internal error: matched edge ({u}, {v}) not found"))?;
-            matched_edges.push(filtered_edges[position].original_index);
-        }
-    }
+    let matched_edges = reconstruct_matched_edges(
+        &filtered_edges,
+        mate.iter()
+            .enumerate()
+            .filter_map(|(u, &partner)| partner.map(|v| (u, v))),
+        |u, v| format!("internal error: matched edge ({u}, {v}) not found"),
+    )?;
 
-    matched_edges.sort_unstable();
-
-    let total_weight: f64 = matched_edges
-        .iter()
-        .map(|&idx| graph.edges[idx].weight_or_one())
-        .sum();
+    let total_weight = matching_total_weight(graph, &matched_edges);
 
     Ok(MatchingResult {
         edges: matched_edges,

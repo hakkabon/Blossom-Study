@@ -16,7 +16,17 @@ pub struct GeneralCardinalitySolver {
     /// Honest role/guarantee label, not a claim that the solver is production-ready.
     pub role: &'static str,
     /// Run this solver on a graph.
-    pub solve: fn(&Graph) -> MatchingResult,
+    pub solve: fn(&Graph) -> Result<MatchingResult, String>,
+}
+
+fn fast_blossom_matching(graph: &Graph) -> Result<MatchingResult, String> {
+    Ok(algorithms::FastBlossomMatching::max_cardinality_matching(
+        graph,
+    ))
+}
+
+fn gabow_heuristic_matching(graph: &Graph) -> Result<MatchingResult, String> {
+    Ok(algorithms::gabow_heuristic_matching(graph))
 }
 
 /// Solvers admitted to end-to-end general-cardinality comparisons.
@@ -29,12 +39,12 @@ pub const GENERAL_CARDINALITY_SOLVERS: &[GeneralCardinalitySolver] = &[
     GeneralCardinalitySolver {
         name: "fast-blossom",
         role: "Edmonds baseline",
-        solve: algorithms::FastBlossomMatching::max_cardinality_matching,
+        solve: fast_blossom_matching,
     },
     GeneralCardinalitySolver {
         name: "gabow-heuristic",
         role: "Gabow-inspired heuristic; completeness and time bound unproved",
-        solve: algorithms::gabow_heuristic_matching,
+        solve: gabow_heuristic_matching,
     },
     GeneralCardinalitySolver {
         name: "gabow-weighted-approach",
@@ -54,5 +64,5 @@ pub fn solve_general_cardinality(name: &str, graph: &Graph) -> Result<MatchingRe
         .iter()
         .find(|solver| solver.name == name)
         .ok_or_else(|| format!("unknown registered general-cardinality solver '{name}'"))?;
-    Ok((solver.solve)(graph))
+    (solver.solve)(graph)
 }

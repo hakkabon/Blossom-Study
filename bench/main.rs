@@ -42,8 +42,8 @@ fn main() {
     ];
 
     println!(
-        "{:<20} | {:>8} | {:>8} | {:>10} | {:>8} | {:<18} | {}",
-        "Graph", "Vertices", "Edges", "Cardinality", "Time(ms)", "Solver", "Role"
+        "{:<20} | {:>8} | {:>8} | {:>10} | {:>8} | {:<18} | Role",
+        "Graph", "Vertices", "Edges", "Cardinality", "Time(ms)", "Solver"
     );
     for (name, graph) in &test_cases {
         let comparisons = compare_general_cardinality(graph)

@@ -19,7 +19,12 @@
 use std::collections::VecDeque;
 use std::time::Instant;
 
-use super::mwpm::{FilteredEdge, WeightScaler, filter_edges};
+use super::mwpm::{
+    cardinality_bonus, empty_matching_result, ensure_even_vertex_count,
+    ensure_no_isolated_vertices, ensure_nonempty_filtered_edges, ensure_perfect_mates,
+    filter_edges, matching_total_weight, reconstruct_matched_edges, scale_edge_weights,
+    scaled_cost_bounds, transformed_edge_weight,
+};
 use super::{MatchingMetadata, MatchingResult};
 use crate::graph::Graph;
 
@@ -621,68 +626,19 @@ pub fn blossom_engine_minimum_weight_perfect_matching(
     BlossomEngine::new().solve(graph)
 }
 
-fn validate(graph: &Graph, edges: &[FilteredEdge]) -> Result<(), String> {
-    if !graph.n.is_multiple_of(2) {
-        return Err(format!(
-            "a perfect matching requires an even number of vertices (graph has n = {})",
-            graph.n
-        ));
-    }
-    if graph.n == 0 {
-        return Ok(());
-    }
-    if edges.is_empty() {
-        return Err(format!(
-            "graph (n = {}, m = {}) has no edges available for matching",
-            graph.n,
-            graph.edges.len()
-        ));
-    }
-    let mut degree = vec![0_usize; graph.n];
-    for edge in edges {
-        degree[edge.u] += 1;
-        degree[edge.v] += 1;
-    }
-    if let Some((vertex, _)) = degree.iter().enumerate().find(|(_, degree)| **degree == 0) {
-        return Err(format!(
-            "graph has no perfect matching: vertex {vertex} has degree 0 (isolated)"
-        ));
-    }
-    Ok(())
-}
-
 fn solve_minimum_weight_perfect(graph: &Graph) -> Result<MatchingResult, String> {
     let started = Instant::now();
     let filtered = filter_edges(graph)?;
-    validate(graph, &filtered)?;
+    ensure_even_vertex_count(graph.n)?;
     if graph.n == 0 {
-        return Ok(MatchingResult {
-            edges: Vec::new(),
-            total_weight: 0.0,
-            is_perfect: true,
-            metadata: MatchingMetadata::default(),
-        });
+        return Ok(empty_matching_result());
     }
+    ensure_nonempty_filtered_edges(graph, &filtered)?;
+    ensure_no_isolated_vertices(graph, &filtered)?;
 
-    let weights: Vec<f64> = filtered.iter().map(|edge| edge.weight).collect();
-    let scaler = WeightScaler::new(&weights);
-    let scaled: Vec<i128> = weights
-        .into_iter()
-        .map(|weight| scaler.to_integer(weight))
-        .collect::<Result<_, _>>()?;
-    let (minimum, maximum) = scaled
-        .iter()
-        .copied()
-        .fold((i128::MAX, i128::MIN), |(minimum, maximum), cost| {
-            (minimum.min(cost), maximum.max(cost))
-        });
-    let pairs = i128::try_from(graph.n / 2)
-        .map_err(|_| "vertex count exceeds i128 capacity".to_string())?;
-    let bonus = maximum
-        .checked_sub(minimum)
-        .and_then(|range| range.checked_mul(pairs))
-        .and_then(|value| value.checked_add(1))
-        .ok_or_else(|| "edge-weight range is too large to represent in i128".to_string())?;
+    let scaled = scale_edge_weights(&filtered)?;
+    let (minimum, maximum) = scaled_cost_bounds(&scaled);
+    let bonus = cardinality_bonus(graph.n, minimum, maximum)?;
     if bonus > i128::MAX / 4 {
         return Err(
             "edge-weight range leaves insufficient i128 headroom for doubled dual arithmetic"
@@ -691,26 +647,13 @@ fn solve_minimum_weight_perfect(graph: &Graph) -> Result<MatchingResult, String>
     }
 
     let mut solver = PrimalDualSolver::new(graph.n);
-    for (edge, cost) in filtered.iter().zip(scaled) {
-        let shifted = cost
-            .checked_sub(minimum)
-            .ok_or_else(|| "edge-weight transformation underflowed".to_string())?;
-        let weight = bonus
-            .checked_sub(shifted)
-            .ok_or_else(|| "edge-weight transformation underflowed".to_string())?;
+    for (edge, &cost) in filtered.iter().zip(&scaled) {
+        let weight = transformed_edge_weight(bonus, minimum, cost)?;
         solver.add_edge(edge.u + 1, edge.v + 1, weight);
     }
 
     let (mates, stats) = solver.solve();
-    let unmatched = mates.iter().filter(|mate| mate.is_none()).count();
-    if unmatched != 0 {
-        return Err(format!(
-            "graph does not have a perfect matching: {unmatched} of {} vertices could not be matched",
-            graph.n
-        ));
-    }
-
-    let mut matched_edges = Vec::with_capacity(graph.n / 2);
+    ensure_perfect_mates(graph.n, &mates)?;
     for (u, partner) in mates.iter().copied().enumerate() {
         let v = partner.expect("all partners verified above");
         if v >= graph.n || mates[v] != Some(u) {
@@ -718,18 +661,17 @@ fn solve_minimum_weight_perfect(graph: &Graph) -> Result<MatchingResult, String>
                 "internal error: non-reciprocal mate relation at vertex {u} (partner {v})"
             ));
         }
-        if u < v {
-            let position = filtered
-                .binary_search_by_key(&(u, v), |edge| (edge.u, edge.v))
-                .map_err(|_| format!("internal error: matched edge ({u}, {v}) not found"))?;
-            matched_edges.push(filtered[position].original_index);
-        }
     }
-    matched_edges.sort_unstable();
-    let total_weight = matched_edges
-        .iter()
-        .map(|&index| graph.edges[index].weight_or_one())
-        .sum();
+
+    let matched_edges = reconstruct_matched_edges(
+        &filtered,
+        mates
+            .iter()
+            .enumerate()
+            .filter_map(|(u, &partner)| partner.map(|v| (u, v))),
+        |u, v| format!("internal error: matched edge ({u}, {v}) not found"),
+    )?;
+    let total_weight = matching_total_weight(graph, &matched_edges);
 
     Ok(MatchingResult {
         edges: matched_edges,

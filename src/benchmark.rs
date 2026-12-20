@@ -3,7 +3,7 @@
 use crate::{algorithms::MatchingResult, graph::Graph};
 use serde::{Deserialize, Serialize};
 
-pub const DEFAULT_BENCHMARK_SEED: u64 = 0x5eed_cafe_d15c_a11u64;
+pub const DEFAULT_BENCHMARK_SEED: u64 = 0x05ee_dcaf_ed15_ca11_u64;
 
 pub use crate::algorithms::general_cardinality::GENERAL_CARDINALITY_SOLVERS;
 pub use crate::algorithms::general_cardinality::GeneralCardinalitySolver;
@@ -21,7 +21,8 @@ pub fn compare_general_cardinality(graph: &Graph) -> Result<Vec<GeneralCardinali
     let mut expected_cardinality = None;
 
     for &solver in GENERAL_CARDINALITY_SOLVERS {
-        let result = (solver.solve)(graph);
+        let result =
+            (solver.solve)(graph).map_err(|error| format!("{} failed: {error}", solver.name))?;
         result
             .validate(graph)
             .map_err(|error| format!("{} returned an invalid matching: {error}", solver.name))?;

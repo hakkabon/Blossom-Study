@@ -84,6 +84,10 @@ impl FastBlossomMatching {
                 adj[e.v].push(e.u);
             }
         }
+        for neighbors in &mut adj {
+            neighbors.sort_unstable();
+            neighbors.dedup();
+        }
         Self::new(n, adj)
     }
 

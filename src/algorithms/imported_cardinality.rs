@@ -8,7 +8,47 @@ use super::{MatchingMetadata, MatchingResult};
 use crate::graph::Graph;
 use std::{collections::BTreeMap, time::Instant};
 
-fn adapt(graph: &Graph, mate: &[usize], elapsed_ms: f64, phases: usize) -> MatchingResult {
+fn adapt(
+    graph: &Graph,
+    mate: &[usize],
+    elapsed_ms: f64,
+    phases: usize,
+) -> Result<MatchingResult, String> {
+    if mate.len() != graph.n {
+        return Err(format!(
+            "imported solver returned {} mate entries for {} vertices",
+            mate.len(),
+            graph.n
+        ));
+    }
+
+    for (u, &partner) in mate.iter().enumerate() {
+        if partner == usize::MAX {
+            continue;
+        }
+        if partner >= graph.n {
+            return Err(format!(
+                "imported solver returned out-of-range mate {partner} for vertex {u} (n = {})",
+                graph.n
+            ));
+        }
+        if partner == u {
+            return Err(format!(
+                "imported solver returned a self-mate at vertex {u}"
+            ));
+        }
+        if mate[partner] != u {
+            return Err(format!(
+                "imported solver returned non-reciprocal mates: vertex {u} has mate {partner}, but vertex {partner} has mate {}",
+                if mate[partner] == usize::MAX {
+                    "none".to_string()
+                } else {
+                    mate[partner].to_string()
+                }
+            ));
+        }
+    }
+
     let mut original = BTreeMap::new();
     for (index, edge) in graph.edges.iter().enumerate() {
         if edge.u != edge.v {
@@ -16,14 +56,20 @@ fn adapt(graph: &Graph, mate: &[usize], elapsed_ms: f64, phases: usize) -> Match
             original.entry(pair).or_insert(index);
         }
     }
-    let edges: Vec<usize> = mate
-        .iter()
-        .enumerate()
-        .filter_map(|(u, &v)| (u < v && v < graph.n).then(|| original[&(u, v)]))
-        .collect();
+
+    let mut edges = Vec::with_capacity(graph.n / 2);
+    for (u, &partner) in mate.iter().enumerate() {
+        if partner == usize::MAX || u >= partner {
+            continue;
+        }
+        let index = *original
+            .get(&(u, partner))
+            .ok_or_else(|| format!("imported solver returned absent edge ({u}, {partner})"))?;
+        edges.push(index);
+    }
     let cardinality = edges.len();
     let total_weight = edges.iter().map(|&i| graph.edges[i].weight_or_one()).sum();
-    MatchingResult {
+    let result = MatchingResult {
         is_perfect: 2 * cardinality == graph.n,
         edges,
         total_weight,
@@ -33,7 +79,9 @@ fn adapt(graph: &Graph, mate: &[usize], elapsed_ms: f64, phases: usize) -> Match
             runtime_ms: elapsed_ms,
             ..Default::default()
         },
-    }
+    };
+    result.validate(graph)?;
+    Ok(result)
 }
 
 fn edge_pairs(graph: &Graph) -> Vec<(usize, usize)> {
@@ -41,7 +89,8 @@ fn edge_pairs(graph: &Graph) -> Vec<(usize, usize)> {
 }
 
 /// Gabow's weighted-matching approach to maximum cardinality matching.
-pub fn gabow_maximum_cardinality_matching(graph: &Graph) -> MatchingResult {
+pub fn gabow_maximum_cardinality_matching(graph: &Graph) -> Result<MatchingResult, String> {
+    graph.validate()?;
     let start = Instant::now();
     let g = gabow_matching::Graph::new(graph.n, &edge_pairs(graph));
     let (m, phases) = gabow_matching::maximum_matching(&g);
@@ -54,7 +103,8 @@ pub fn gabow_maximum_cardinality_matching(graph: &Graph) -> MatchingResult {
 }
 
 /// Mehlhorn–Nobahari's revised shortest-path phase for Gabow matching.
-pub fn mn_maximum_cardinality_matching(graph: &Graph) -> MatchingResult {
+pub fn mn_maximum_cardinality_matching(graph: &Graph) -> Result<MatchingResult, String> {
+    graph.validate()?;
     let start = Instant::now();
     let g = mn_matching::Graph::new(graph.n, &edge_pairs(graph));
     let (m, phases) = mn_matching::maximum_matching(&g);

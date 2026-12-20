@@ -113,11 +113,11 @@ fn agrees_with_an_exhaustive_oracle_on_all_small_bipartite_graphs() {
             for edge_mask in 0..(1_usize << possible_edges) {
                 let mut edges = Vec::new();
                 let mut neighbors = vec![0_u64; left_size];
-                for left in 0..left_size {
+                for (left, neighbor) in neighbors.iter_mut().enumerate().take(left_size) {
                     for right in 0..right_size {
                         if edge_mask & (1 << (left * right_size + right)) != 0 {
                             edges.push(Edge::new(left, left_size + right, None));
-                            neighbors[left] |= 1 << right;
+                            *neighbor |= 1 << right;
                         }
                     }
                 }

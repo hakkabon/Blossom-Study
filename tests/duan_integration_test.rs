@@ -31,7 +31,7 @@ fn oracle(n: usize, edges: &[Edge]) -> Option<f64> {
         memo[mask] = Some(best);
         best
     }
-    if n % 2 != 0 {
+    if !n.is_multiple_of(2) {
         return None;
     }
     let mut costs = vec![vec![None; n]; n];

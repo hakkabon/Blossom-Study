@@ -122,7 +122,7 @@ enum Commands {
         #[arg(short, long, default_value = "20")]
         n: usize,
         /// Number of edges (for sparse) or density (for dense)
-        #[arg(short, long, default_value = "1.0")]
+        #[arg(short, long, default_value = "1.0", allow_hyphen_values = true)]
         m: f64,
         /// Output file
         #[arg(short, long)]
@@ -184,7 +184,14 @@ fn main() -> Result<()> {
         } => {
             let graph = match type_.as_str() {
                 "complete" => graph::generator::complete_graph(n, (1.0, 100.0)),
-                "sparse" => graph::generator::random_sparse(n, m as usize, (1.0, 100.0)),
+                "sparse" => {
+                    if !m.is_finite() || m < 0.0 || m.fract() != 0.0 || m >= usize::MAX as f64 {
+                        anyhow::bail!(
+                            "Invalid edge count m={m} for sparse graph: expected a non-negative integer representable as usize"
+                        );
+                    }
+                    graph::generator::random_sparse(n, m as usize, (1.0, 100.0))
+                }
                 "grid" => {
                     let rows = ((n as f64).sqrt() as usize).max(1);
                     let cols = n.div_ceil(rows);
@@ -290,7 +297,7 @@ fn run_benchmarks(config_path: Option<String>, output_dir: &str) -> Result<()> {
     std::fs::create_dir_all(output_dir)?;
 
     println!(
-        "{:<24} | {:<18} | {:>5} | {:>10} | {:>6} | {:>8} | {:>10} | {:>8} | {:>10} | {:>8}",
+        "{:<24} | {:<18} | {:>5} | {:>12} | {:>6} | {:>8} | {:>10} | {:>8} | {:>10} | {:>8}",
         "Problem",
         "Algorithm",
         "Run",
@@ -303,7 +310,7 @@ fn run_benchmarks(config_path: Option<String>, output_dir: &str) -> Result<()> {
         "Perfect"
     );
     println!(
-        "{:-<24}-|-{:-<18}-|-{:-<5}-|-{:-<10}-|-{:-<6}-|-{:-<8}-|-{:-<10}-|-{:-<8}-|-{:-<10}-|-{:-<8}",
+        "{:-<24}-|-{:-<18}-|-{:-<5}-|-{:-<12}-|-{:-<6}-|-{:-<8}-|-{:-<10}-|-{:-<8}-|-{:-<10}-|-{:-<8}",
         "", "", "", "", "", "", "", "", "", ""
     );
 
@@ -389,6 +396,34 @@ fn run_benchmarks(config_path: Option<String>, output_dir: &str) -> Result<()> {
                                 eprintln!(
                                     "Skipping {algo_name} for n={n}, density={density}: {error}"
                                 );
+                                println!(
+                                    "{:<24} | {:<18} | {:>5} | {:>5.1}..{:>5.1} | {:>6} | {:>8} | {:>10} | {:>8} | {:>10} | {:>8}",
+                                    problem,
+                                    canonical_name,
+                                    run + 1,
+                                    weight_min,
+                                    weight_max,
+                                    graph.n,
+                                    graph.edges.len(),
+                                    "-",
+                                    "-",
+                                    "-",
+                                    "ERROR"
+                                );
+                                records.push(serde_json::json!({
+                                    "problem": problem,
+                                    "algorithm": canonical_name,
+                                    "n": graph.n,
+                                    "m": graph.edges.len(),
+                                    "density": density,
+                                    "weight_range": [weight_min, weight_max],
+                                    "observed_weight_min": observed_weight_min,
+                                    "observed_weight_max": observed_weight_max,
+                                    "graph_signature": graph_signature,
+                                    "seed": config.seed,
+                                    "run": run + 1,
+                                    "error": error,
+                                }));
                                 continue;
                             }
                         };
@@ -426,7 +461,7 @@ fn run_benchmarks(config_path: Option<String>, output_dir: &str) -> Result<()> {
                         }
 
                         println!(
-                            "{:<24} | {:<18} | {:>5} | {:>5.1}..{:>4.1} | {:>6} | {:>8} | {:>10.2} | {:>8} | {:>10.3} | {:>8}",
+                            "{:<24} | {:<18} | {:>5} | {:>5.1}..{:>5.1} | {:>6} | {:>8} | {:>10.2} | {:>8} | {:>10.3} | {:>8}",
                             problem,
                             canonical_name,
                             run + 1,

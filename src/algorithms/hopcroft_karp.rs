@@ -106,19 +106,19 @@ pub fn hopcroft_karp_maximum_cardinality_matching(
         // A cursor ensures each left adjacency list is scanned at most once
         // by DFS in this phase, even if several free roots lead into it.
         let mut next_edge = vec![0; left_size];
+        let mut search = AugmentContext {
+            adjacency: &adjacency,
+            distance: &mut distance,
+            next_edge: &mut next_edge,
+            left_mate: &mut left_mate,
+            right_mate: &mut right_mate,
+            iterations: &mut iterations,
+        };
         for root in 0..left_size {
-            if left_mate[root].is_none()
-                && augment_from(
-                    root,
-                    shortest_distance,
-                    &adjacency,
-                    &mut distance,
-                    &mut next_edge,
-                    &mut left_mate,
-                    &mut right_mate,
-                    &mut iterations,
-                )
-            {
+            if search.left_mate[root].is_some() {
+                continue;
+            }
+            if augment_from(root, shortest_distance, &mut search) {
                 augmentations += 1;
             }
         }
@@ -206,16 +206,22 @@ struct Frame {
     incoming: Option<(usize, usize)>, // (right vertex, original edge index)
 }
 
-fn augment_from(
-    root: usize,
-    shortest_distance: usize,
-    adjacency: &[Vec<(usize, usize)>],
-    distance: &mut [usize],
-    next_edge: &mut [usize],
-    left_mate: &mut [Option<(usize, usize)>],
-    right_mate: &mut [Option<usize>],
-    iterations: &mut usize,
-) -> bool {
+struct AugmentContext<'a> {
+    adjacency: &'a [Vec<(usize, usize)>],
+    distance: &'a mut [usize],
+    next_edge: &'a mut [usize],
+    left_mate: &'a mut [Option<(usize, usize)>],
+    right_mate: &'a mut [Option<usize>],
+    iterations: &'a mut usize,
+}
+
+fn augment_from(root: usize, shortest_distance: usize, context: &mut AugmentContext<'_>) -> bool {
+    let adjacency = context.adjacency;
+    let distance = &mut *context.distance;
+    let next_edge = &mut *context.next_edge;
+    let left_mate = &mut *context.left_mate;
+    let right_mate = &mut *context.right_mate;
+    let iterations = &mut *context.iterations;
     let mut stack = vec![Frame {
         left: root,
         incoming: None,

@@ -34,15 +34,9 @@ impl Edge {
 pub struct Graph {
     pub n: usize,
     pub edges: Vec<Edge>,
-    // Dense adjacency matrix for O(1) edge lookups
-    #[serde(skip)]
-    pub adj_mat: Option<Vec<Vec<bool>>>,
     // Adjacency lists for sparse iteration
     #[serde(skip)]
     pub adj_list: Vec<Vec<usize>>,
-    // Edge index lookup: (u, v) -> edge index
-    #[serde(skip)]
-    pub edge_index: Option<Vec<Vec<usize>>>,
 }
 
 impl<'de> Deserialize<'de> for Graph {
@@ -103,13 +97,7 @@ impl Graph {
             adj_list[e.u].push(idx);
             adj_list[e.v].push(idx);
         }
-        Ok(Self {
-            n,
-            edges,
-            adj_mat: None,
-            adj_list,
-            edge_index: None,
-        })
+        Ok(Self { n, edges, adj_list })
     }
 
     /// Validate endpoints in the public edge list.
@@ -136,9 +124,6 @@ impl Graph {
         if u >= self.n || v >= self.n {
             return None;
         }
-        if let Some(index) = &self.edge_index {
-            return (index[u][v] != usize::MAX).then_some(index[u][v]);
-        }
         self.adj_list[u].iter().copied().find(|&index| {
             let edge = &self.edges[index];
             (edge.u == u && edge.v == v) || (edge.u == v && edge.v == u)
@@ -146,14 +131,7 @@ impl Graph {
     }
 
     pub fn is_adjacent(&self, u: usize, v: usize) -> bool {
-        if u >= self.n || v >= self.n {
-            return false;
-        }
-        if let Some(am) = &self.adj_mat {
-            am[u][v]
-        } else {
-            self.edge_index(u, v).is_some()
-        }
+        self.edge_index(u, v).is_some()
     }
 
     pub fn adj_edges(&self, u: usize) -> &[usize] {
@@ -340,10 +318,11 @@ impl Graph {
 /// Generator for random test graphs
 pub mod generator {
     use super::*;
-    use rand::{Rng, thread_rng};
+    use rand::{Rng, seq::SliceRandom, thread_rng};
 
     pub fn complete_graph(n: usize, weight_range: (f64, f64)) -> Graph {
-        let mut edges = Vec::with_capacity(n * (n - 1) / 2);
+        let max_edges = n.saturating_mul(n.saturating_sub(1)) / 2;
+        let mut edges = Vec::with_capacity(max_edges);
         let mut rng = thread_rng();
         for u in 0..n {
             for v in (u + 1)..n {
@@ -355,26 +334,47 @@ pub mod generator {
     }
 
     pub fn random_sparse(n: usize, m: usize, weight_range: (f64, f64)) -> Graph {
-        let mut edges = Vec::with_capacity(m);
-        let mut edge_set = std::collections::HashSet::new();
+        let max_edges = n.saturating_mul(n.saturating_sub(1)) / 2;
+        let target = m.min(max_edges);
+        if target == 0 {
+            return Graph::from_edges(n, Vec::new());
+        }
         let mut rng = thread_rng();
-        while edges.len() < m {
-            let u = rng.gen_range(0..n);
-            let v = rng.gen_range(0..n);
-            if u == v {
-                continue;
+        let mut edges = Vec::with_capacity(target);
+        if target > max_edges / 2 {
+            let mut pairs = Vec::with_capacity(max_edges);
+            for u in 0..n {
+                for v in (u + 1)..n {
+                    pairs.push((u, v));
+                }
             }
-            let key = (u.min(v), u.max(v));
-            if edge_set.insert(key) {
+            pairs.shuffle(&mut rng);
+            for (u, v) in pairs.into_iter().take(target) {
                 let w = rng.gen_range(weight_range.0..weight_range.1);
                 edges.push(Edge::new(u, v, Some(w)));
+            }
+        } else {
+            let mut edge_set = std::collections::HashSet::with_capacity(target);
+            while edges.len() < target {
+                let u = rng.gen_range(0..n);
+                let v = rng.gen_range(0..n);
+                if u == v {
+                    continue;
+                }
+                let key = (u.min(v), u.max(v));
+                if edge_set.insert(key) {
+                    let w = rng.gen_range(weight_range.0..weight_range.1);
+                    edges.push(Edge::new(u, v, Some(w)));
+                }
             }
         }
         Graph::from_edges(n, edges)
     }
 
     pub fn grid_graph(rows: usize, cols: usize, weight_range: (f64, f64)) -> Graph {
-        let n = rows * cols;
+        let n = rows
+            .checked_mul(cols)
+            .expect("grid dimensions overflow usize");
         let mut edges = Vec::new();
         let mut rng = thread_rng();
         for r in 0..rows {
