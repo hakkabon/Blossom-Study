@@ -1,5 +1,5 @@
 use blossom_study::{
-    MatchingResult,
+    MatchingError, MatchingResult,
     algorithms::{
         blossom_engine_minimum_weight_perfect_matching, minimum_weight_perfect_matching,
         sparse_minimum_weight_perfect_matching,
@@ -122,7 +122,10 @@ fn minimum_weight_oracle(costs: &[Vec<Option<f64>>]) -> Option<f64> {
     solve((1 << costs.len()) - 1, costs, &mut memo)
 }
 
-type WeightedSolver = (&'static str, fn(&Graph) -> Result<MatchingResult, String>);
+type WeightedSolver = (
+    &'static str,
+    fn(&Graph) -> Result<MatchingResult, MatchingError>,
+);
 
 fn weighted_solvers() -> [WeightedSolver; 3] {
     [
@@ -173,7 +176,7 @@ fn assert_weighted_solvers_match_oracle(graph: &Graph, expected: Option<f64>, co
             }
             (Err(error), None) => {
                 assert!(
-                    !error.is_empty(),
+                    !error.to_string().is_empty(),
                     "{context}, solver={name}: infeasibility error should be explicit"
                 );
             }

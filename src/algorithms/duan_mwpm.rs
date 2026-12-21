@@ -5,7 +5,7 @@
 //! common binary unit within that range. Inputs outside it return an error.
 
 use super::{
-    MatchingMetadata, MatchingResult,
+    ArithmeticError, MatchingError, MatchingMetadata, MatchingResult,
     mwpm::{
         ensure_even_vertex_count, filter_edges, matching_total_weight, reconstruct_matched_edges,
         scale_edge_weights,
@@ -22,9 +22,10 @@ fn gcd(mut a: i128, mut b: i128) -> i128 {
 }
 
 /// Minimum-weight perfect matching via integer scaling and the DPS solver.
-pub fn duan_minimum_weight_perfect_matching(graph: &Graph) -> Result<MatchingResult, String> {
-    ensure_even_vertex_count(graph.n)
-        .map_err(|_| "a perfect matching requires an even number of vertices".to_string())?;
+pub fn duan_minimum_weight_perfect_matching(
+    graph: &Graph,
+) -> Result<MatchingResult, MatchingError> {
+    ensure_even_vertex_count(graph.n)?;
     let start = Instant::now();
     let filtered = filter_edges(graph)?;
     let scaled = scale_edge_weights(&filtered)?;
@@ -33,7 +34,7 @@ pub fn duan_minimum_weight_perfect_matching(graph: &Graph) -> Result<MatchingRes
         .try_fold(0_i128, |unit, &cost| {
             cost.checked_abs()
                 .map(|cost| gcd(unit, cost))
-                .ok_or_else(|| "weight magnitude exceeds supported i128 range".to_string())
+                .ok_or(ArithmeticError::WeightMagnitudeExceedsI128)
         })?
         .max(1);
     let edges = filtered
@@ -43,10 +44,10 @@ pub fn duan_minimum_weight_perfect_matching(graph: &Graph) -> Result<MatchingRes
             let max_weight = (cost / unit)
                 .checked_neg()
                 .and_then(|value| i64::try_from(value).ok())
-                .ok_or_else(|| "exact edge costs exceed the Duan solver's i64 range".to_string())?;
+                .ok_or(ArithmeticError::CostExceedsDuanI64Range)?;
             Ok(duan_mwpm::Edge::new(edge.u, edge.v, max_weight))
         })
-        .collect::<Result<Vec<_>, String>>()?;
+        .collect::<Result<Vec<_>, MatchingError>>()?;
     let solved = duan_mwpm::maximum_weight_perfect_matching_with_options(
         graph.n,
         &edges,
@@ -54,10 +55,13 @@ pub fn duan_minimum_weight_perfect_matching(graph: &Graph) -> Result<MatchingRes
             tau: None,
             check_invariants: false,
         },
-    )
-    .map_err(|error| error.to_string())?;
+    )?;
     let selected = reconstruct_matched_edges(&filtered, solved.pairs(), |u, v| {
-        format!("Duan solver returned absent edge ({u}, {v})")
+        MatchingError::SolverReturnedAbsentEdge {
+            solver: "Duan",
+            u,
+            v,
+        }
     })?;
     let total_weight = matching_total_weight(graph, &selected);
     let result = MatchingResult {
@@ -75,7 +79,7 @@ pub fn duan_minimum_weight_perfect_matching(graph: &Graph) -> Result<MatchingRes
     };
     result.validate(graph)?;
     if !result.is_perfect {
-        return Err("Duan solver did not return a perfect matching".into());
+        return Err(MatchingError::SolverDidNotReturnPerfect { solver: "Duan" });
     }
     Ok(result)
 }

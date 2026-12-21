@@ -37,7 +37,7 @@
 use std::time::Instant;
 
 use super::mwpm::{WeightScaler, filter_edges};
-use super::{MatchingMetadata, MatchingResult};
+use super::{ArithmeticError, MatchingError, MatchingMetadata, MatchingResult};
 use crate::graph::Graph;
 
 /// Bipartite assignment solver using contiguous left and right partitions.
@@ -53,7 +53,7 @@ impl HungarianSolver {
     }
 
     /// Find a minimum-weight perfect matching across the declared partition.
-    pub fn solve(&self, graph: &Graph) -> Result<MatchingResult, String> {
+    pub fn solve(&self, graph: &Graph) -> Result<MatchingResult, MatchingError> {
         hungarian_minimum_weight_perfect_matching(graph, self.left_size)
     }
 }
@@ -62,16 +62,16 @@ impl HungarianSolver {
 pub fn hungarian_minimum_weight_perfect_matching(
     graph: &Graph,
     left_size: usize,
-) -> Result<MatchingResult, String> {
+) -> Result<MatchingResult, MatchingError> {
     let started = Instant::now();
     let expected_vertices = left_size
         .checked_mul(2)
-        .ok_or_else(|| "bipartition size overflowed usize".to_string())?;
+        .ok_or(MatchingError::BipartitionOverflow { left_size })?;
     if graph.n != expected_vertices {
-        return Err(format!(
-            "Hungarian MWPM requires two equal partitions: left_size={left_size}, graph.n={}",
-            graph.n
-        ));
+        return Err(MatchingError::UnbalancedPartitions {
+            left_size,
+            vertex_count: graph.n,
+        });
     }
     if left_size == 0 {
         return Ok(MatchingResult {
@@ -95,10 +95,13 @@ pub fn hungarian_minimum_weight_perfect_matching(
         let u_is_left = edge.u < left_size;
         let v_is_left = edge.v < left_size;
         if u_is_left == v_is_left {
-            return Err(format!(
-                "edge ({}, {}) does not cross the declared bipartition 0..{left_size} | {left_size}..{}",
-                edge.u, edge.v, graph.n
-            ));
+            return Err(MatchingError::EdgeDoesNotCrossBipartition {
+                edge: edge.original_index,
+                u: edge.u,
+                v: edge.v,
+                left_size,
+                vertex_count: graph.n,
+            });
         }
 
         let (left, right_vertex) = if u_is_left {
@@ -111,12 +114,14 @@ pub fn hungarian_minimum_weight_perfect_matching(
             left,
             right,
             edge.original_index,
-            scaler.to_integer(edge.weight)?,
+            scaler
+                .to_integer(edge.weight)
+                .map_err(MatchingError::from)?,
         ));
     }
 
     if scaled.is_empty() {
-        return Err("bipartite graph has no crossing edges".to_string());
+        return Err(MatchingError::NoCrossingEdges);
     }
 
     // Adding the same constant to every available edge does not change the
@@ -135,29 +140,28 @@ pub fn hungarian_minimum_weight_perfect_matching(
         .expect("non-empty scaled edge list");
     let range = maximum
         .checked_sub(minimum)
-        .ok_or_else(|| "bipartite cost range overflowed i128".to_string())?;
+        .ok_or(ArithmeticError::BipartiteCostRangeOverflow)?;
     let potential_bound = left_size
         .checked_add(1)
         .and_then(|size| i128::try_from(size).ok())
         .and_then(|size| range.checked_mul(size))
-        .ok_or_else(|| "bipartite costs leave insufficient i128 dual headroom".to_string())?;
+        .ok_or(ArithmeticError::BipartiteDualHeadroom)?;
     if potential_bound > i128::MAX / 4 {
-        return Err("bipartite costs leave insufficient i128 dual headroom".to_string());
+        return Err(ArithmeticError::BipartiteDualHeadroom.into());
     }
 
     for (left, right, original_index, cost) in scaled {
         let normalized = cost
             .checked_sub(minimum)
-            .ok_or_else(|| "bipartite cost normalization underflowed".to_string())?;
+            .ok_or(ArithmeticError::BipartiteCostNormalizationUnderflow)?;
         matrix[left][right] = Some((normalized, original_index));
     }
 
     let (assignment, iterations, dual_updates) = solve_assignment(&matrix)?;
     let mut matched_edges = Vec::with_capacity(left_size);
     for (left, right) in assignment.into_iter().enumerate() {
-        let (_, original_index) = matrix[left][right].ok_or_else(|| {
-            format!("internal error: assignment selected missing cell ({left}, {right})")
-        })?;
+        let (_, original_index) =
+            matrix[left][right].ok_or(ArithmeticError::HungarianMissingCell { left, right })?;
         matched_edges.push(original_index);
     }
     matched_edges.sort_unstable();
@@ -189,7 +193,7 @@ pub fn hungarian_minimum_weight_perfect_matching(
 /// `right_mate[0]` can temporarily hold the row whose augmentation is underway.
 fn solve_assignment(
     cost: &[Vec<Option<(i128, usize)>>],
-) -> Result<(Vec<usize>, usize, usize), String> {
+) -> Result<(Vec<usize>, usize, usize), MatchingError> {
     let size = cost.len();
     let mut row_potential = vec![0_i128; size + 1];
     let mut column_potential = vec![0_i128; size + 1];
@@ -221,9 +225,7 @@ fn solve_assignment(
                     let reduced_cost = edge_cost
                         .checked_sub(row_potential[current_row])
                         .and_then(|value| value.checked_sub(column_potential[right]))
-                        .ok_or_else(|| {
-                            "Hungarian reduced-cost arithmetic overflowed".to_string()
-                        })?;
+                        .ok_or(ArithmeticError::HungarianReducedCostOverflow)?;
 
                     if min_slack[right].is_none_or(|slack| reduced_cost < slack) {
                         min_slack[right] = Some(reduced_cost);
@@ -246,16 +248,11 @@ fn solve_assignment(
 
             // If no unused column is reachable, Hall's condition fails for the
             // currently grown set of rows; no perfect assignment exists.
-            let delta = delta.ok_or_else(|| {
-                format!(
-                    "bipartite graph has no perfect matching (augmentation for left vertex {} is blocked)",
-                    new_row - 1
-                )
+            let delta = delta.ok_or(MatchingError::NoBipartitePerfectMatching {
+                blocked_left: Some(new_row - 1),
             })?;
             if delta < 0 {
-                return Err(format!(
-                    "internal error: negative Hungarian slack {delta} violated dual feasibility"
-                ));
+                return Err(ArithmeticError::HungarianNegativeSlack { slack: delta }.into());
             }
 
             // Shift potentials on the alternating tree and reduce every stored
@@ -266,15 +263,15 @@ fn solve_assignment(
                     let row = right_mate[right];
                     row_potential[row] = row_potential[row]
                         .checked_add(delta)
-                        .ok_or_else(|| "Hungarian row potential overflowed".to_string())?;
+                        .ok_or(ArithmeticError::HungarianRowPotentialOverflow)?;
                     column_potential[right] = column_potential[right]
                         .checked_sub(delta)
-                        .ok_or_else(|| "Hungarian column potential overflowed".to_string())?;
+                        .ok_or(ArithmeticError::HungarianColumnPotentialOverflow)?;
                 } else if let Some(slack) = min_slack[right] {
                     min_slack[right] = Some(
                         slack
                             .checked_sub(delta)
-                            .ok_or_else(|| "Hungarian slack update overflowed".to_string())?,
+                            .ok_or(ArithmeticError::HungarianSlackUpdateOverflow)?,
                     );
                 }
             }
@@ -301,12 +298,12 @@ fn solve_assignment(
     let mut assignment = vec![usize::MAX; size];
     for (right, &row) in right_mate.iter().enumerate().skip(1) {
         if row == 0 {
-            return Err("bipartite graph has no perfect matching".to_string());
+            return Err(MatchingError::NoBipartitePerfectMatching { blocked_left: None });
         }
         assignment[row - 1] = right - 1;
     }
     if assignment.contains(&usize::MAX) {
-        return Err("internal error: Hungarian assignment is incomplete".to_string());
+        return Err(ArithmeticError::HungarianIncompleteAssignment.into());
     }
     Ok((assignment, iterations, dual_updates))
 }

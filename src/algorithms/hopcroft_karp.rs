@@ -21,8 +21,8 @@
 use std::collections::VecDeque;
 use std::time::Instant;
 
-use super::{MatchingMetadata, MatchingResult};
-use crate::graph::Graph;
+use super::{MatchingError, MatchingMetadata, MatchingResult};
+use crate::graph::{Graph, GraphError};
 
 const UNREACHED: usize = usize::MAX;
 
@@ -37,7 +37,7 @@ impl HopcroftKarpSolver {
         Self { left_size }
     }
 
-    pub fn solve(&self, graph: &Graph) -> Result<MatchingResult, String> {
+    pub fn solve(&self, graph: &Graph) -> Result<MatchingResult, MatchingError> {
         hopcroft_karp_maximum_cardinality_matching(graph, self.left_size)
     }
 }
@@ -50,13 +50,13 @@ impl HopcroftKarpSolver {
 pub fn hopcroft_karp_maximum_cardinality_matching(
     graph: &Graph,
     left_size: usize,
-) -> Result<MatchingResult, String> {
+) -> Result<MatchingResult, MatchingError> {
     let started = Instant::now();
     if left_size > graph.n {
-        return Err(format!(
-            "left partition size {left_size} exceeds graph.n={}",
-            graph.n
-        ));
+        return Err(MatchingError::LeftPartitionTooLarge {
+            left_size,
+            vertex_count: graph.n,
+        });
     }
     let right_size = graph.n - left_size;
 
@@ -66,18 +66,24 @@ pub fn hopcroft_karp_maximum_cardinality_matching(
     let mut adjacency = vec![Vec::<(usize, usize)>::new(); left_size];
     for (edge_index, edge) in graph.edges.iter().enumerate() {
         if edge.u >= graph.n || edge.v >= graph.n {
-            return Err(format!(
-                "edge {edge_index} has an endpoint outside 0..{}",
-                graph.n
-            ));
+            return Err(GraphError::EdgeEndpointOutOfRange {
+                edge: edge_index,
+                u: edge.u,
+                v: edge.v,
+                vertex_count: graph.n,
+            }
+            .into());
         }
         let u_left = edge.u < left_size;
         let v_left = edge.v < left_size;
         if u_left == v_left {
-            return Err(format!(
-                "edge {edge_index} ({}, {}) does not cross bipartition 0..{left_size} | {left_size}..{}",
-                edge.u, edge.v, graph.n
-            ));
+            return Err(MatchingError::EdgeDoesNotCrossBipartition {
+                edge: edge_index,
+                u: edge.u,
+                v: edge.v,
+                left_size,
+                vertex_count: graph.n,
+            });
         }
         let (left, right) = if u_left {
             (edge.u, edge.v - left_size)

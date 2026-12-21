@@ -6,7 +6,7 @@
 mod differential;
 
 use blossom_study::{
-    MatchingResult,
+    MatchingError, MatchingResult,
     algorithms::{
         blossom_engine_minimum_weight_perfect_matching, hopcroft_karp_maximum_cardinality_matching,
         hungarian_minimum_weight_perfect_matching, minimum_weight_perfect_matching,
@@ -169,11 +169,15 @@ fn check_cardinality(graph: &Graph) -> Result<(), Failure> {
     let oracle = (graph.n <= 18).then(|| cardinality_oracle(graph));
     let mut baseline = None;
     for solver in GENERAL_CARDINALITY_SOLVERS {
-        let result = (solver.solve)(graph)
-            .map_err(|error| Failure::new(format!("cardinality-error:{}", solver.name), error))?;
+        let result = (solver.solve)(graph).map_err(|error| {
+            Failure::new(
+                format!("cardinality-error:{}", solver.name),
+                error.to_string(),
+            )
+        })?;
         result
             .validate(graph)
-            .map_err(|error| Failure::new(format!("invalid:{}", solver.name), error))?;
+            .map_err(|error| Failure::new(format!("invalid:{}", solver.name), error.to_string()))?;
         let expected = oracle.or(baseline).unwrap_or(result.edges.len());
         if result.edges.len() != expected {
             return Err(Failure::new(
@@ -186,7 +190,10 @@ fn check_cardinality(graph: &Graph) -> Result<(), Failure> {
     Ok(())
 }
 
-type WeightedSolver = (&'static str, fn(&Graph) -> Result<MatchingResult, String>);
+type WeightedSolver = (
+    &'static str,
+    fn(&Graph) -> Result<MatchingResult, MatchingError>,
+);
 
 const WEIGHTED: [WeightedSolver; 4] = [
     ("primal-dual", minimum_weight_perfect_matching),
@@ -214,7 +221,7 @@ fn check_weighted(graph: &Graph) -> Result<(), Failure> {
     for (name, solve) in WEIGHTED {
         match (feasible, solve(graph)) {
             (false, Err(error)) => {
-                if error.is_empty() {
+                if error.to_string().is_empty() {
                     return Err(Failure::new(
                         format!("empty-error:{name}"),
                         "infeasibility error is empty",
@@ -228,12 +235,15 @@ fn check_weighted(graph: &Graph) -> Result<(), Failure> {
                 ));
             }
             (true, Err(error)) => {
-                return Err(Failure::new(format!("rejected-feasible:{name}"), error));
+                return Err(Failure::new(
+                    format!("rejected-feasible:{name}"),
+                    error.to_string(),
+                ));
             }
             (true, Ok(result)) => {
                 result
                     .validate(graph)
-                    .map_err(|error| Failure::new(format!("invalid:{name}"), error))?;
+                    .map_err(|error| Failure::new(format!("invalid:{name}"), error.to_string()))?;
                 if !result.is_perfect {
                     return Err(Failure::new(
                         format!("not-perfect:{name}"),
@@ -261,10 +271,10 @@ fn check_bipartite(graph: &Graph) -> Result<(), Failure> {
     check_weighted(graph)?;
     let k = graph.n / 2;
     let hopcroft_karp = hopcroft_karp_maximum_cardinality_matching(graph, k)
-        .map_err(|error| Failure::new("hopcroft-karp-error", error))?;
+        .map_err(|error| Failure::new("hopcroft-karp-error", error.to_string()))?;
     hopcroft_karp
         .validate(graph)
-        .map_err(|error| Failure::new("hopcroft-karp-invalid", error))?;
+        .map_err(|error| Failure::new("hopcroft-karp-invalid", error.to_string()))?;
     let reference = blossom_study::FastBlossomMatching::max_cardinality_matching(graph);
     if hopcroft_karp.edges.len() != reference.edges.len() {
         return Err(Failure::new(
@@ -277,12 +287,12 @@ fn check_bipartite(graph: &Graph) -> Result<(), Failure> {
         ));
     }
     let hungarian = hungarian_minimum_weight_perfect_matching(graph, k)
-        .map_err(|error| Failure::new("hungarian-error", error))?;
+        .map_err(|error| Failure::new("hungarian-error", error.to_string()))?;
     hungarian
         .validate(graph)
-        .map_err(|error| Failure::new("hungarian-invalid", error))?;
+        .map_err(|error| Failure::new("hungarian-invalid", error.to_string()))?;
     let baseline = minimum_weight_perfect_matching(graph)
-        .map_err(|error| Failure::new("bipartite-baseline-error", error))?;
+        .map_err(|error| Failure::new("bipartite-baseline-error", error.to_string()))?;
     if !same_weight(hungarian.total_weight, baseline.total_weight) {
         return Err(Failure::new(
             "hungarian-weight",

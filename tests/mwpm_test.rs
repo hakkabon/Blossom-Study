@@ -61,10 +61,10 @@ fn test_mwpm_diagnostics_on_isolated_vertex() {
     // 4 vertices, but vertex 3 has no edges
     let graph = make_graph(4, &[(0, 1, 1.0), (1, 2, 2.0)]);
     let err = minimum_weight_perfect_matching(&graph).unwrap_err();
+    let message = err.to_string();
     assert!(
-        err.contains("isolated") || err.contains("degree 0"),
-        "Expected error message about isolated vertex, got: {}",
-        err
+        message.contains("isolated") || message.contains("degree 0"),
+        "Expected error message about isolated vertex, got: {message}"
     );
 }
 
@@ -72,10 +72,10 @@ fn test_mwpm_diagnostics_on_isolated_vertex() {
 fn test_mwpm_diagnostics_on_odd_vertices() {
     let graph = make_graph(5, &[(0, 1, 1.0), (2, 3, 1.0)]);
     let err = minimum_weight_perfect_matching(&graph).unwrap_err();
+    let message = err.to_string();
     assert!(
-        err.contains("even number of vertices"),
-        "Expected error about even vertices, got: {}",
-        err
+        message.contains("even number of vertices"),
+        "Expected error about even vertices, got: {message}"
     );
 }
 
@@ -83,10 +83,10 @@ fn test_mwpm_diagnostics_on_odd_vertices() {
 fn test_mwpm_diagnostics_on_non_finite_weight() {
     let graph = make_graph(4, &[(0, 1, f64::NAN), (2, 3, 1.0)]);
     let err = minimum_weight_perfect_matching(&graph).unwrap_err();
+    let message = err.to_string();
     assert!(
-        err.contains("non-finite"),
-        "Expected error about non-finite weight, got: {}",
-        err
+        message.contains("non-finite"),
+        "Expected error about non-finite weight, got: {message}"
     );
 }
 

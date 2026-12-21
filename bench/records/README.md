@@ -5,7 +5,9 @@ Each dated directory contains the input `config.json`, raw
 toolchain, command, and result coverage. The raw JSON is the configurable CLI
 runner's output; each row contains a problem category, solver name, graph size
 and edge count, requested density and weight range, observed weight bounds,
-seed, run number, graph signature, matching, and solver metadata.
+seed, run number, graph signature, matching, and solver metadata. Current
+output also includes `schema_version` and `status` (`ok` or `error`) fields;
+the older saved 2026-11-12 smoke record predates those additive fields.
 
 Reproduce the saved smoke run from the repository root with:
 

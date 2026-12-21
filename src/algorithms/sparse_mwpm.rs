@@ -16,7 +16,9 @@ use crate::algorithms::mwpm::{
     filter_edges, matching_total_weight, reconstruct_matched_edges, scale_edge_weights,
     scaled_cost_bounds, transformed_edge_weight,
 };
-use crate::algorithms::{MatchingMetadata, MatchingResult};
+use crate::algorithms::{
+    ArithmeticError, MatchingError, MatchingMetadata, MatchingResult, SparseEdgeError,
+};
 use crate::graph::Graph;
 use std::collections::{HashMap, VecDeque};
 use std::time::Instant;
@@ -34,13 +36,24 @@ impl SparseEdge {
     /// Construct a 1-indexed sparse edge, rejecting endpoints that cannot be
     /// represented by the solver's `u32` vertex identifiers.
     #[inline]
-    pub fn new(u: usize, v: usize, original_index: usize, weight: i128) -> Result<Self, String> {
+    pub fn new(
+        u: usize,
+        v: usize,
+        original_index: usize,
+        weight: i128,
+    ) -> Result<Self, SparseEdgeError> {
         if u == 0 || v == 0 {
-            return Err("sparse edge endpoints must use 1-based indices".to_string());
+            return Err(SparseEdgeError::ZeroEndpoint);
         }
         Ok(Self {
-            u: u32::try_from(u).map_err(|_| format!("sparse edge endpoint {u} exceeds u32"))?,
-            v: u32::try_from(v).map_err(|_| format!("sparse edge endpoint {v} exceeds u32"))?,
+            u: u32::try_from(u).map_err(|_| SparseEdgeError::EndpointExceedsU32 {
+                endpoint: "u",
+                value: u,
+            })?,
+            v: u32::try_from(v).map_err(|_| SparseEdgeError::EndpointExceedsU32 {
+                endpoint: "v",
+                value: v,
+            })?,
             original_index,
             weight,
         })
@@ -58,6 +71,7 @@ impl SparseEdge {
 }
 
 /// Sparse Primal-Dual Blossom solver state.
+#[derive(Debug)]
 pub struct SparseBlossomSolver {
     n: usize,
     n_x: usize,
@@ -553,15 +567,18 @@ impl SparseBlossomSolver {
 }
 
 /// Solves Minimum-Weight Perfect Matching on `graph` using the sparse sub-cubic algorithm.
-pub fn sparse_minimum_weight_perfect_matching(graph: &Graph) -> Result<MatchingResult, String> {
+pub fn sparse_minimum_weight_perfect_matching(
+    graph: &Graph,
+) -> Result<MatchingResult, MatchingError> {
     ensure_even_vertex_count(graph.n)?;
 
     if graph.n == 0 {
         return Ok(empty_matching_result());
     }
 
-    u32::try_from(graph.n)
-        .map_err(|_| format!("sparse solver supports at most {} vertices", u32::MAX))?;
+    u32::try_from(graph.n).map_err(|_| MatchingError::SparseVertexCountExceedsU32 {
+        max_vertices: u32::MAX as usize,
+    })?;
 
     let start = Instant::now();
 
@@ -579,9 +596,7 @@ pub fn sparse_minimum_weight_perfect_matching(graph: &Graph) -> Result<MatchingR
     // The maximum lab value is w_max ≈ cardinality_bonus; dual deltas are at most w_max,
     // and blossom labs are doubled, so we conservatively require 4 * cardinality_bonus < i128::MAX.
     if cardinality_bonus > i128::MAX / 4 {
-        return Err(
-            "edge-weight range is too large for the sparse solver's i128 arithmetic".to_string(),
-        );
+        return Err(ArithmeticError::SparseI128Overflow.into());
     }
 
     // 3. Build sparse adjacency list (1-indexed for solver)
@@ -607,7 +622,7 @@ pub fn sparse_minimum_weight_perfect_matching(graph: &Graph) -> Result<MatchingR
         mate.iter()
             .enumerate()
             .filter_map(|(u, &partner)| partner.map(|v| (u, v))),
-        |u, v| format!("internal error: matched edge ({u}, {v}) not found"),
+        |u, v| MatchingError::InternalMissingMatchedEdge { u, v },
     )?;
     let total_weight = matching_total_weight(graph, &matched_edges);
 

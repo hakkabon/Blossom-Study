@@ -29,3 +29,6 @@
 *~
 \#*
 .\#*
+
+# Generated benchmark output
+bench_results/

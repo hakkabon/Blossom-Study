@@ -55,7 +55,7 @@
 //!      no augmentations (e.g. because nested blossoms hid the path from the
 //!      BFS parent structure).
 
-use crate::algorithms::{MatchingMetadata, MatchingResult};
+use crate::algorithms::{MatchingError, MatchingMetadata, MatchingResult};
 use crate::graph::Graph;
 use std::collections::VecDeque;
 use std::time::Instant;
@@ -140,18 +140,24 @@ impl GabowHeuristic {
     }
 
     /// Create a solver initialized with a pre-existing valid matching.
-    pub fn with_matching(graph: &Graph, mate: Vec<Option<usize>>) -> Result<Self, &'static str> {
+    pub fn with_matching(graph: &Graph, mate: Vec<Option<usize>>) -> Result<Self, MatchingError> {
         let n = graph.n;
         if mate.len() != n {
-            return Err("matching vector size does not match graph vertex count");
+            return Err(MatchingError::InitialMatchingLength {
+                entries: mate.len(),
+                vertex_count: n,
+            });
         }
         for (u, &m) in mate.iter().enumerate() {
             if let Some(v) = m {
                 if v >= n || v == u || mate[v] != Some(u) {
-                    return Err("invalid mate symmetry");
+                    return Err(MatchingError::InvalidInitialMate {
+                        vertex: u,
+                        mate: Some(v),
+                    });
                 }
                 if graph.edge_index(u, v).is_none() {
-                    return Err("matched edge not present in graph");
+                    return Err(MatchingError::InitialMatchingMissingEdge { u, v });
                 }
             }
         }

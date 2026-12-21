@@ -25,6 +25,7 @@ use super::mwpm::{
     filter_edges, matching_total_weight, reconstruct_matched_edges, scale_edge_weights,
     scaled_cost_bounds, transformed_edge_weight,
 };
+use super::{ArithmeticError, MatchingError};
 use super::{MatchingMetadata, MatchingResult};
 use crate::graph::Graph;
 
@@ -615,18 +616,18 @@ impl BlossomEngine {
         Self
     }
 
-    pub fn solve(&self, graph: &Graph) -> Result<MatchingResult, String> {
+    pub fn solve(&self, graph: &Graph) -> Result<MatchingResult, MatchingError> {
         solve_minimum_weight_perfect(graph)
     }
 }
 
 pub fn blossom_engine_minimum_weight_perfect_matching(
     graph: &Graph,
-) -> Result<MatchingResult, String> {
+) -> Result<MatchingResult, MatchingError> {
     BlossomEngine::new().solve(graph)
 }
 
-fn solve_minimum_weight_perfect(graph: &Graph) -> Result<MatchingResult, String> {
+fn solve_minimum_weight_perfect(graph: &Graph) -> Result<MatchingResult, MatchingError> {
     let started = Instant::now();
     let filtered = filter_edges(graph)?;
     ensure_even_vertex_count(graph.n)?;
@@ -640,10 +641,7 @@ fn solve_minimum_weight_perfect(graph: &Graph) -> Result<MatchingResult, String>
     let (minimum, maximum) = scaled_cost_bounds(&scaled);
     let bonus = cardinality_bonus(graph.n, minimum, maximum)?;
     if bonus > i128::MAX / 4 {
-        return Err(
-            "edge-weight range leaves insufficient i128 headroom for doubled dual arithmetic"
-                .to_string(),
-        );
+        return Err(ArithmeticError::InsufficientDualHeadroom.into());
     }
 
     let mut solver = PrimalDualSolver::new(graph.n);
@@ -657,9 +655,10 @@ fn solve_minimum_weight_perfect(graph: &Graph) -> Result<MatchingResult, String>
     for (u, partner) in mates.iter().copied().enumerate() {
         let v = partner.expect("all partners verified above");
         if v >= graph.n || mates[v] != Some(u) {
-            return Err(format!(
-                "internal error: non-reciprocal mate relation at vertex {u} (partner {v})"
-            ));
+            return Err(MatchingError::InternalNonReciprocalMate {
+                vertex: u,
+                partner: v,
+            });
         }
     }
 
@@ -669,7 +668,7 @@ fn solve_minimum_weight_perfect(graph: &Graph) -> Result<MatchingResult, String>
             .iter()
             .enumerate()
             .filter_map(|(u, &partner)| partner.map(|v| (u, v))),
-        |u, v| format!("internal error: matched edge ({u}, {v}) not found"),
+        |u, v| MatchingError::InternalMissingMatchedEdge { u, v },
     )?;
     let total_weight = matching_total_weight(graph, &matched_edges);
 

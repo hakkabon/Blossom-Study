@@ -6,10 +6,9 @@
 
 use anyhow::{Context, Result, bail};
 use blossom_study::{
-    MicaliVazirani,
     algorithms::{
-        self, FastBlossomMatching, gabow_heuristic_matching, gabow_maximum_cardinality_matching,
-        mn_maximum_cardinality_matching,
+        MatchingSolver, find_bipartite_solver, find_general_cardinality_solver,
+        find_micali_vazirani_solver, find_weighted_solver,
     },
     graph::Graph,
 };
@@ -29,26 +28,19 @@ fn main() -> Result<()> {
     let args = Args::parse();
     let graph = Graph::from_json_file(&args.input)
         .with_context(|| format!("could not read graph {}", args.input))?;
-    let result = match args.solver.as_str() {
-        "fast-blossom" => Ok(FastBlossomMatching::max_cardinality_matching(&graph)),
-        "gabow-heuristic" => Ok(gabow_heuristic_matching(&graph)),
-        "gabow-weighted-approach" => gabow_maximum_cardinality_matching(&graph),
-        "mehlhorn-nobahari" => mn_maximum_cardinality_matching(&graph),
-        "micali-vazirani" => MicaliVazirani::new(&graph)
-            .max_cardinality_matching(&graph)
-            .map_err(|error| error.to_string()),
-        "primal-dual" => algorithms::minimum_weight_perfect_matching(&graph),
-        "blossom-engine" => algorithms::blossom_engine_minimum_weight_perfect_matching(&graph),
-        "sparse-blossom" => algorithms::sparse_minimum_weight_perfect_matching(&graph),
-        "duan-scaling" => algorithms::duan_minimum_weight_perfect_matching(&graph),
-        "hopcroft-karp" => {
-            algorithms::hopcroft_karp_maximum_cardinality_matching(&graph, graph.n / 2)
-        }
-        "hungarian" => algorithms::hungarian_minimum_weight_perfect_matching(&graph, graph.n / 2),
-        other => bail!("unknown profiler solver {other}"),
-    }
-    .map_err(anyhow::Error::msg)?;
-    result.validate(&graph).map_err(anyhow::Error::msg)?;
+    let result: blossom_study::MatchingResult =
+        if let Some(solver) = find_general_cardinality_solver(&args.solver) {
+            MatchingSolver::solve(solver, &graph)?
+        } else if let Some(solver) = find_micali_vazirani_solver(&args.solver) {
+            MatchingSolver::solve(solver, &graph)?
+        } else if let Some(solver) = find_weighted_solver(&args.solver) {
+            MatchingSolver::solve(solver, &graph)?
+        } else if let Some(solver) = find_bipartite_solver(&args.solver) {
+            solver.solve(&graph, graph.n / 2)?
+        } else {
+            bail!("unknown profiler solver {}", args.solver);
+        };
+    result.validate(&graph)?;
     std::fs::write(&args.output, serde_json::to_vec(&result)?)
         .with_context(|| format!("could not write result {}", args.output))?;
     Ok(())

@@ -17,6 +17,7 @@ fn result(edges: Vec<usize>, total_weight: f64, is_perfect: bool) -> MatchingRes
 fn fallible_graph_constructors_reject_out_of_range_endpoints() {
     let edges = vec![Edge::new(0, 3, None)];
     let error = Graph::try_from_edges(3, edges).unwrap_err();
+    let error = error.to_string();
     assert!(error.contains("edge 0"));
     assert!(error.contains("outside 0..3"));
 
@@ -124,7 +125,7 @@ fn matching_result_validator_rejects_invalid_edges_and_duplicate_vertices() {
 fn graph_validation_rejects_non_finite_edge_weights() {
     let graph = Graph::from_edges(2, vec![Edge::new(0, 1, Some(f64::NAN))]);
     let error = graph.validate().unwrap_err();
-    assert!(error.contains("non-finite"));
+    assert!(error.to_string().contains("non-finite"));
 }
 
 #[test]
@@ -132,7 +133,7 @@ fn graph_validation_detects_stale_adjacency_and_rebuild_repairs_it() {
     let mut graph = Graph::from_edges(2, vec![Edge::new(0, 1, None)]);
     graph.edges.push(Edge::new(0, 1, None));
     let error = graph.validate().unwrap_err();
-    assert!(error.contains("appears 0 times"));
+    assert!(error.to_string().contains("appears 0 times"));
 
     graph.rebuild_adjacency().unwrap();
     assert!(graph.validate().is_ok());
@@ -140,7 +141,7 @@ fn graph_validation_detects_stale_adjacency_and_rebuild_repairs_it() {
 
     graph.n = 3;
     let error = graph.validate().unwrap_err();
-    assert!(error.contains("2 entries for 3 vertices"));
+    assert!(error.to_string().contains("2 entries for 3 vertices"));
 
     graph.rebuild_adjacency().unwrap();
     assert!(graph.validate().is_ok());
@@ -153,7 +154,7 @@ fn graph_try_from_edges_uses_fallible_construction() {
     assert!(graph.validate().is_ok());
 
     let error = Graph::try_from((2, vec![Edge::new(0, 2, None)])).unwrap_err();
-    assert!(error.contains("outside 0..2"));
+    assert!(error.to_string().contains("outside 0..2"));
 }
 
 #[test]

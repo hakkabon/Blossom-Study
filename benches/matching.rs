@@ -1,5 +1,5 @@
 use blossom_study::{
-    MatchingResult,
+    MatchingError, MatchingResult, MicaliVaziraniError, ValidationError,
     algorithms::{
         FastBlossomMatching, MicaliVazirani, MicaliVaziraniPhase,
         hopcroft_karp_maximum_cardinality_matching,
@@ -8,7 +8,73 @@ use blossom_study::{
     graph::{Edge, Graph, generator},
 };
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
-use std::fmt::Display;
+use std::fmt::{self, Display};
+
+#[derive(Debug)]
+enum BenchmarkError {
+    MvInit(MicaliVaziraniError),
+    MvPhase(MicaliVaziraniError),
+    MvUnexpectedPhase(MicaliVaziraniPhase),
+    SolverFailed {
+        solver: String,
+        source: MatchingError,
+    },
+    InvalidMatching {
+        solver: String,
+        source: ValidationError,
+    },
+    NotPerfect {
+        solver: String,
+    },
+    EmptyComparison,
+    WeightMismatch {
+        solver: String,
+        weight: f64,
+        baseline_solver: String,
+        baseline_weight: f64,
+    },
+}
+
+impl fmt::Display for BenchmarkError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MvInit(error) => {
+                write!(formatter, "could not initialize phase benchmark: {error}")
+            }
+            Self::MvPhase(error) => write!(formatter, "level-search phase failed: {error}"),
+            Self::MvUnexpectedPhase(phase) => {
+                write!(
+                    formatter,
+                    "level-search ended in unexpected phase {phase:?}"
+                )
+            }
+            Self::SolverFailed { solver, source } => {
+                write!(formatter, "{solver} failed to solve: {source}")
+            }
+            Self::InvalidMatching { solver, source } => {
+                write!(formatter, "{solver} returned an invalid matching: {source}")
+            }
+            Self::NotPerfect { solver } => {
+                write!(formatter, "{solver} did not return a perfect matching")
+            }
+            Self::EmptyComparison => {
+                write!(
+                    formatter,
+                    "weighted comparison must include at least one solver"
+                )
+            }
+            Self::WeightMismatch {
+                solver,
+                weight,
+                baseline_solver,
+                baseline_weight,
+            } => write!(
+                formatter,
+                "{solver} returned weight {weight}, but {baseline_solver} returned {baseline_weight}"
+            ),
+        }
+    }
+}
 
 #[inline]
 fn require_timed_result<T, E: Display>(result: Result<T, E>) -> T {
@@ -147,41 +213,46 @@ fn cardinality_benchmarks(c: &mut Criterion) {
 fn preflight_mv_level_search(
     graph: &Graph,
     initial_matching: Option<Vec<Option<usize>>>,
-) -> Result<(), String> {
+) -> Result<(), BenchmarkError> {
     let mut solver = match initial_matching {
         Some(mate) => MicaliVazirani::with_matching(graph, mate),
         None => Ok(MicaliVazirani::new(graph)),
     }
-    .map_err(|error| format!("could not initialize phase benchmark: {error}"))?;
+    .map_err(BenchmarkError::MvInit)?;
     solver
         .run_level_search_phase(graph)
-        .map_err(|error| format!("level-search phase failed: {error}"))?;
+        .map_err(BenchmarkError::MvPhase)?;
     if solver.phase() != MicaliVaziraniPhase::BridgeProcessing {
-        return Err(format!(
-            "level-search ended in unexpected phase {:?}",
-            solver.phase()
-        ));
+        return Err(BenchmarkError::MvUnexpectedPhase(solver.phase()));
     }
     Ok(())
 }
 
 fn check_weighted_results(
     graph: &Graph,
-    results: &[(&str, Result<MatchingResult, String>)],
-) -> Result<(), String> {
-    let mut baseline: Option<(&str, f64)> = None;
+    results: &[(&str, Result<MatchingResult, MatchingError>)],
+) -> Result<(), BenchmarkError> {
+    let mut baseline: Option<(String, f64)> = None;
     for (name, result) in results {
         let result = result
             .as_ref()
-            .map_err(|error| format!("{name} failed to solve: {error}"))?;
+            .map_err(|error| BenchmarkError::SolverFailed {
+                solver: (*name).to_string(),
+                source: error.clone(),
+            })?;
         result
             .validate(graph)
-            .map_err(|error| format!("{name} returned an invalid matching: {error}"))?;
+            .map_err(|error| BenchmarkError::InvalidMatching {
+                solver: (*name).to_string(),
+                source: error,
+            })?;
         if !result.is_perfect {
-            return Err(format!("{name} did not return a perfect matching"));
+            return Err(BenchmarkError::NotPerfect {
+                solver: (*name).to_string(),
+            });
         }
-        let Some((baseline_name, baseline_weight)) = baseline else {
-            baseline = Some((name, result.total_weight));
+        let Some((ref baseline_name, baseline_weight)) = baseline else {
+            baseline = Some(((*name).to_string(), result.total_weight));
             continue;
         };
         let tolerance = 1e-9
@@ -190,19 +261,21 @@ fn check_weighted_results(
                 .max(result.total_weight.abs())
                 .max(1.0);
         if (result.total_weight - baseline_weight).abs() > tolerance {
-            return Err(format!(
-                "{name} returned weight {}, but {baseline_name} returned {baseline_weight}",
-                result.total_weight
-            ));
+            return Err(BenchmarkError::WeightMismatch {
+                solver: (*name).to_string(),
+                weight: result.total_weight,
+                baseline_solver: baseline_name.clone(),
+                baseline_weight,
+            });
         }
     }
     if baseline.is_none() {
-        return Err("weighted comparison must include at least one solver".to_string());
+        return Err(BenchmarkError::EmptyComparison);
     }
     Ok(())
 }
 
-fn preflight_general_weighted_solvers(graph: &Graph) -> Result<(), String> {
+fn preflight_general_weighted_solvers(graph: &Graph) -> Result<(), BenchmarkError> {
     check_weighted_results(
         graph,
         &[
@@ -251,7 +324,7 @@ fn duan_weighted_benchmarks(c: &mut Criterion) {
     group.finish();
 }
 
-fn report_failed_preflight(family: &str, parameter: &str, error: String) {
+fn report_failed_preflight(family: &str, parameter: &str, error: impl Display) {
     eprintln!("[benchmark correctness failure] {family}, {parameter}: {error}; timings skipped");
 }
 
@@ -263,7 +336,7 @@ fn weighted_benchmarks_dense(c: &mut Criterion) {
             report_failed_preflight(
                 "minimum-weight-perfect/general-dense",
                 &format!("n={n}"),
-                error,
+                &error,
             );
             continue;
         }

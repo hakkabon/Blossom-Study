@@ -8,14 +8,14 @@ mod common;
 
 use blossom_study::graph::{Edge, Graph};
 use blossom_study::{
-    MatchingResult,
+    MatchingError, MatchingResult,
     algorithms::{SparseBlossomSolver, SparseEdge},
     blossom_engine_minimum_weight_perfect_matching, duan_minimum_weight_perfect_matching,
     minimum_weight_perfect_matching, sparse_minimum_weight_perfect_matching,
 };
 use common::assert_perfect_matching;
 
-type Solver = fn(&Graph) -> Result<MatchingResult, String>;
+type Solver = fn(&Graph) -> Result<MatchingResult, MatchingError>;
 
 const SOLVERS: [(&str, Solver); 4] = [
     ("primal-dual", minimum_weight_perfect_matching),

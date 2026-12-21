@@ -3,6 +3,10 @@
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
+mod error;
+
+pub use error::{ArithmeticError, MatchingError, SparseEdgeError, ValidationError};
+
 /// Result of a matching computation
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MatchingResult {
@@ -52,7 +56,7 @@ impl fmt::Display for MatchingResult {
 impl MatchingResult {
     /// Check that this result is a valid matching of `graph` and that its
     /// reported weight and perfectness agree with the selected edges.
-    pub fn validate(&self, graph: &crate::graph::Graph) -> Result<(), String> {
+    pub fn validate(&self, graph: &crate::graph::Graph) -> Result<(), ValidationError> {
         graph.validate()?;
 
         let mut covered = vec![false; graph.n];
@@ -60,25 +64,24 @@ impl MatchingResult {
         let mut compensation = 0.0;
         let mut absolute_weight_sum = 0.0;
         for &edge_index in &self.edges {
-            let edge = graph.edges.get(edge_index).ok_or_else(|| {
-                format!(
-                    "matching references edge {edge_index}, but graph has {} edges",
-                    graph.edges.len()
-                )
-            })?;
+            let edge = graph
+                .edges
+                .get(edge_index)
+                .ok_or(ValidationError::EdgeIndexOutOfRange {
+                    edge_index,
+                    edge_count: graph.edges.len(),
+                })?;
             if edge.u == edge.v {
-                return Err(format!("matching contains self-loop edge {edge_index}"));
+                return Err(ValidationError::SelfLoopInMatching { edge_index });
             }
             if covered[edge.u] || covered[edge.v] {
-                return Err(format!(
-                    "matching contains multiple edges incident to a vertex (edge {edge_index})"
-                ));
+                return Err(ValidationError::ConflictingVertex { edge_index });
             }
             covered[edge.u] = true;
             covered[edge.v] = true;
             let weight = edge.weight_or_one();
             if !weight.is_finite() {
-                return Err(format!("matching edge {edge_index} has non-finite weight"));
+                return Err(ValidationError::NonFiniteWeight { edge_index });
             }
             absolute_weight_sum += weight.abs();
 
@@ -93,12 +96,10 @@ impl MatchingResult {
         expected_weight += compensation;
 
         if !self.total_weight.is_finite() || !expected_weight.is_finite() {
-            return Err("matching or reported total weight is not finite".to_string());
+            return Err(ValidationError::NonFiniteTotalWeight);
         }
         if !absolute_weight_sum.is_finite() {
-            return Err(
-                "selected-edge weight magnitudes exceed the finite validation range".to_string(),
-            );
+            return Err(ValidationError::WeightMagnitudeOverflow);
         }
         let tolerance = 8.0
             * f64::EPSILON
@@ -108,18 +109,18 @@ impl MatchingResult {
                 .max(self.total_weight.abs())
                 .max(1.0);
         if (self.total_weight - expected_weight).abs() > tolerance {
-            return Err(format!(
-                "reported total weight {} differs from selected-edge total {expected_weight}",
-                self.total_weight
-            ));
+            return Err(ValidationError::TotalWeightMismatch {
+                reported: self.total_weight,
+                expected: expected_weight,
+            });
         }
 
         let is_perfect = covered.iter().all(|&is_covered| is_covered);
         if self.is_perfect != is_perfect {
-            return Err(format!(
-                "reported is_perfect={} but matching perfectness is {is_perfect}",
-                self.is_perfect
-            ));
+            return Err(ValidationError::PerfectnessMismatch {
+                reported: self.is_perfect,
+                actual: is_perfect,
+            });
         }
         Ok(())
     }
@@ -156,6 +157,7 @@ pub mod imported_cardinality;
 mod korte_vygen;
 pub mod micali_vazirani;
 pub mod mwpm;
+pub mod registry;
 pub mod sparse_mwpm;
 
 pub use blossom_engine::{BlossomEngine, blossom_engine_minimum_weight_perfect_matching};
@@ -168,10 +170,17 @@ pub use imported_cardinality::{
     gabow_maximum_cardinality_matching, mn_maximum_cardinality_matching,
 };
 pub use micali_vazirani::{
-    DdfsMarker, DdfsResult, MicaliVazirani, MicaliVaziraniError, Phase as MicaliVaziraniPhase,
-    TenacityQueue, VisitSource,
+    DEFAULT_SEARCH_NODE_BUDGET, DdfsMarker, DdfsResult, MicaliVazirani, MicaliVaziraniError, Petal,
+    Phase as MicaliVaziraniPhase, SearchBudget, TenacityQueue, VisitSource,
 };
 pub use mwpm::{FilteredEdge, WeightScaler, minimum_weight_perfect_matching};
+pub use registry::{
+    BIPARTITE_SOLVERS, BipartiteSolverDescriptor, GENERAL_CARDINALITY_SOLVERS,
+    GeneralCardinalitySolver, MICALI_VAZIRANI_SOLVER, MatchingProblem, MatchingSolver,
+    SolverDescriptor, SolverGoal, WEIGHTED_SOLVERS, find_bipartite_solver,
+    find_general_cardinality_solver, find_micali_vazirani_solver, find_weighted_solver,
+    solve_general_cardinality, solve_weighted,
+};
 pub use sparse_mwpm::{SparseBlossomSolver, SparseEdge, sparse_minimum_weight_perfect_matching};
 
 /// Retained for study, but excluded from the primary API and benchmarks.

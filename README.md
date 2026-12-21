@@ -8,15 +8,27 @@ A Rust project for studying maximum-cardinality and minimum-weight perfect match
 blossom-study/
 ├── src/
 │   ├── lib.rs              # Library exports
-│   ├── main.rs             # CLI and REPL for running matching algorithms
+│   ├── main.rs             # Thin CLI entry point
+│   ├── cli/
+│   │   ├── args.rs         # Clap types, value parsers, and registry lookup
+│   │   ├── benchmark.rs    # Configurable benchmark runner
+│   │   └── repl.rs         # Interactive REPL
 │   ├── bin/                # Isolated profiling worker and failure reducer
 │   ├── graph/
-│   │   └── mod.rs          # Graph representations and generators
+│   │   ├── mod.rs          # Graph representations and shared seeded generators
+│   │   └── error.rs        # Typed graph construction and validation errors
 │   └── algorithms/
-│       ├── mod.rs          # Common types and traits
-│       ├── general_cardinality.rs # Named general-graph cardinality solver registry
+│       ├── mod.rs          # Common result types and exports
+│       ├── error.rs        # Typed matching, validation, and arithmetic errors
+│       ├── registry.rs     # Unified solver traits and named registries
+│       ├── general_cardinality.rs # Compatibility re-exports for the registry
 │       ├── gabow_heuristic.rs # Gabow-inspired heuristic cardinality solver
-│       ├── micali_vazirani.rs # Experimental phased Micali–Vazirani track
+│       ├── micali_vazirani/ # Experimental phased Micali–Vazirani track
+│       │   ├── mod.rs      # State, budget, and public API
+│       │   ├── search.rs   # Parity BFS, bridge processing, DDFS
+│       │   ├── certificates.rs # Path/petal certificates and unrolling
+│       │   ├── augment.rs  # Disjoint augmenting-path phase
+│       │   └── helpers.rs  # State derivation and result building
 │       ├── fast_blossom.rs # Conventional blossom cardinality baseline
 │       ├── hopcroft_karp.rs # Bipartite maximum-cardinality solver
 │       ├── hungarian.rs    # Bipartite assignment primal-dual solver
@@ -28,12 +40,16 @@ blossom-study/
 ├── tests/
 │   ├── gabow_heuristic_test.rs # Gabow-inspired heuristic tests
 │   ├── micali_vazirani_test.rs # Micali–Vazirani tests, nested petals, and oracle checks
+│   ├── property_test.rs    # Property-based graph and solver invariants
+│   ├── fuzz_test.rs        # Deterministic seeded parser/solver fuzz harness
 │   ├── hopcroft_karp_test.rs # Bipartite cardinality/oracle tests
 │   ├── hungarian_test.rs   # Bipartite assignment/oracle tests
 │   ├── oracle_comparison_test.rs # Independent exact oracles for cardinality and weighted solvers
 │   ├── weighted_regressions_test.rs # Retained weighted defect graphs
 │   ├── matching.rs         # Integration and cross-implementation tests
 │   └── data/               # Test graph fixtures
+├── docs/
+│   └── DEFECT_ANALYSIS.md  # Historical defect notes and repairs
 ├── bench/
 │   ├── main.rs             # Quick comparison runner
 │   ├── profile_solvers.py  # Per-process time and RSS profiler
@@ -56,7 +72,7 @@ blossom-study/
 - ✅ **Conventional Blossom Cardinality** (`fast-blossom`): Edmonds blossom contraction with timestamp-based LCA and DSU.
 - ✅ **Gabow-family cardinality implementations**: `gabow-weighted-approach` builds a tight-edge auxiliary graph from an Edmonds search; `mehlhorn-nobahari` uses the revised shortest-path search. Their source is kept in separate, small modules under `implementations/`.
 - 🧪 **Gabow-inspired heuristic** (`gabow-heuristic`; CLI alias `gabow`): uses a phased search in the original graph and an Edmonds-style single-path fallback when the phase stalls. It does **not** construct the paper's tight-edge auxiliary graph $H$. The fallback aims to find missed augmenting paths, but its completeness has not been proved for this code; neither maximum-cardinality correctness on arbitrary graphs nor the paper's $O(m\sqrt n)$ bound follows from the available tests. Regressions cover the eight-vertex false optimum and a path-tracing cycle after a batch augmentation.
-- ⚠️ **Experimental Micali–Vazirani research track** (`micali-vazirani`): parity levels, bridge tenacity, DDFS proposals, and petal unrolling. Nested-petal discovery and the complete algorithm have not been independently established as complete. Recursive path and petal certificates share a fixed 100,000-state safety budget; exceeding it returns an error rather than risking an unbounded search or claiming a maximum. This is not a dependable general-purpose solver and the published MV time bound does **not** apply.
+- ⚠️ **Experimental Micali–Vazirani research track** (`micali-vazirani`): parity levels, bridge tenacity, DDFS proposals, and petal unrolling. Nested-petal discovery and the complete algorithm have not been independently established as complete. Recursive path and petal certificates share a configurable safety budget (default 100,000 explored states); exceeding it returns an error rather than risking an unbounded search or claiming a maximum. This is not a dependable general-purpose solver and the published MV time bound does **not** apply.
 - ✅ **Shared DSU**: fast blossom, the Gabow tracks, the MV petal search, and the retained Korte–Vygen reference use `implementations/dsu/`. Directed contraction keeps the requested blossom base; ordinary union reports its chosen root.
 - ✅ **Hopcroft–Karp Bipartite Matching** (`hopcroft-karp`): $O(m \sqrt{n})$ multi-phase bipartite maximum cardinality matching.
 - ✅ **General-graph Minimum-Weight Perfect Matching**:
@@ -65,9 +81,10 @@ blossom-study/
   - `sparse-blossom`: Sparse event-driven adjacency/map implementation.
   - `duan-scaling`: integer-weight scaling implementation of Duan–Pettie–Su's Liquidationist framework. It uses simpler search/event routines than the paper, so its published runtime bound does not apply.
 - ✅ **Hungarian Bipartite Assignment**: $O(k^3)$ primal-dual shortest augmenting paths with exact cost scaling.
-- ✅ **Graph Generators & Serialization**: Complete, sparse, grid, and planted matching generators with JSON serialization.
+- ✅ **Graph Generators & Serialization**: Complete, sparse, grid, and density-based seeded generators with JSON and DIMACS serialization, plus shared typed errors for graph construction and validation.
 - ✅ **Independent exact test oracles**: registered general-cardinality solvers are checked on every simple graph through six vertices. The three general weighted solvers in the shared oracle suite are checked against dynamic programming on reproducible sparse instances up to ten vertices; Duan scaling has a separate exhaustive small-graph test. Retired solvers' defect graphs remain in `weighted_regressions_test.rs`. These finite tests provide regression coverage, not a proof of correctness on arbitrary graphs.
 - ✅ **Larger deterministic differential suite**: seeded general, weighted, infeasible, and bipartite cases run through the comparable solvers up to 40 vertices. Smaller cases in this suite have independent subset-DP checks; larger cases check validity and cross-solver agreement. Failures produce edge-reduced, replayable JSON artifacts. See [test coverage and failure records](tests/DIFFERENTIAL.md).
+- ✅ **Property-based and fuzz-style tests**: `proptest` covers solver/oracle agreement, serialization round trips, generator reproducibility, and parser non-panics; a deterministic seeded mutation/solver harness runs in the normal test suite (`BLOSSOM_FUZZ_CASES` scales its case count). Earlier repair notes are archived in [docs/DEFECT_ANALYSIS.md](docs/DEFECT_ANALYSIS.md).
 
 ### Performance interpretation
 
@@ -101,8 +118,12 @@ RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 ### CLI
 
 ```bash
-# Generate a test graph
+# Generate a test graph (complete by default)
 cargo run -- generate -n 20 -o graph.json
+
+# Reproducible sparse or grid graphs with an explicit seed
+cargo run -- generate -n 20 -m 40 -t sparse --seed 7 -o sparse.json
+cargo run -- generate -n 20 -t grid --seed 7 -o grid.json
 
 # Maximum cardinality matching using Fast Blossom (default)
 cargo run -- max-cardinality -i graph.json
@@ -166,8 +187,10 @@ being accepted as a timing result.
 
 The configurable CLI runner uses every `weight_ranges` entry and executes
 `runs_per_config` fresh graph instances for each size, density, and weight
-range. All selected solvers share each instance. Configure `seed` to make the
-generated sequence repeatable; each result record includes the seed, run,
+range. All selected solvers share each instance. Solver names and aliases are
+resolved through the shared registry used by the CLI and profiling worker.
+Configure `seed` to make the generated sequence repeatable; each result record
+includes a `schema_version`, `status` (`ok` or `error`), the seed, run,
 requested and observed weight bounds, and a graph signature. Density is a
 fraction in `[0, 1]`, and ranges use inclusive lower and exclusive upper
 bounds.
@@ -210,7 +233,7 @@ measurement; use Criterion's reported measurements for benchmark comparisons.
 ### General-graph maximum-cardinality solvers
 
 - **`fast-blossom` — conventional Edmonds baseline.** Searches from exposed vertices, contracts odd cycles around a lowest common ancestor, and augments one path at a time. It is the simple general-graph comparator, not an MV or Gabow implementation. Literature: [Edmonds (1965)](https://doi.org/10.4153/CJM-1965-045-4); [Galil's survey (1986)](https://doi.org/10.1145/6462.6502).
-- **`micali-vazirani` — experimental MV research track, not a production solver.** Alternating parity levels and tenacity-ordered bridges feed a DDFS/petal search; certified paths are unrolled and augmented in phases. Nested-petal behavior is covered by targeted regressions, but complete correctness has not been established. Exact recursive certificate searches are capped at 100,000 explored states per solve and report `SearchBudgetExceeded` if they reach the cap. This prevents unbounded fallback work but can reject otherwise solvable inputs; it does not establish completeness or the published $O(m\sqrt n)$ bound. The generic benchmark runner excludes this solver; Criterion measures only its explicitly labeled level-search phase. Literature: [Micali–Vazirani (1980)](https://doi.org/10.1109/SFCS.1980.12); [Vazirani's proof](https://arxiv.org/abs/2012.03582).
+- **`micali-vazirani` — experimental MV research track, not a production solver.** Alternating parity levels and tenacity-ordered bridges feed a DDFS/petal search; certified paths are unrolled and augmented in phases. Nested-petal behavior is covered by targeted regressions, but complete correctness has not been established. Exact recursive certificate searches are capped at a configurable number of explored states per solve (default 100,000, adjustable with `with_search_budget` or `set_search_budget`) and report `SearchBudgetExceeded` if they reach the cap. This prevents unbounded fallback work but can reject otherwise solvable inputs; it does not establish completeness or the published $O(m\sqrt n)$ bound. The generic benchmark runner excludes this solver; Criterion measures only its explicitly labeled level-search phase. Literature: [Micali–Vazirani (1980)](https://doi.org/10.1109/SFCS.1980.12); [Vazirani's proof](https://arxiv.org/abs/2012.03582).
 - **`gabow-heuristic` — experimental Gabow-inspired track.** Uses a multi-root alternating search and DSU blossom contraction, then tries candidate augmenting bridges. It traces paths using parent pointers in the original graph and skips paths that overlap a committed augmentation. When the phased search stalls, an Edmonds-style single-path search tries to find a missed augmenting path. A matching is maximum-cardinality exactly when no augmenting path exists; the fallback's completeness has not been proved for this implementation, although it passes the project's finite oracles and differential tests. This is distinct from [Ansaripour, Danaei, and Mehlhorn (2024)](https://arxiv.org/abs/2409.14849): their phase one maintains dual/tight-edge information and builds an auxiliary graph $H$; phase two finds paths in $H$. No $O(m\sqrt n)$ bound is claimed for this Rust version. The CLI also accepts the legacy alias `gabow`.
 - **`gabow-weighted-approach` — phased cardinality.** The first phase runs an Edmonds primal-dual search with cardinality-encoding weights and contracts positive blossoms into a tight-edge graph $H$. The second phase finds disjoint augmenting paths in $H$, lifts them, and augments. Source: `implementations/gabow_matching/`. Literature: [Gabow (2017)](https://arxiv.org/abs/1703.03998).
 - **`mehlhorn-nobahari` — revised phased cardinality.** Replaces the first phase with the paper's direct shortest-augmenting-path search, then constructs $H$ and lifts a maximal path set. Source: `implementations/mn_matching/`. Literature: [Mehlhorn and Nobahari (2026)](https://arxiv.org/abs/2603.22909).

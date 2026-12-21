@@ -38,6 +38,7 @@ enum VertexType {
 }
 
 /// Korte-Vygen Edmonds Blossom Algorithm for Maximum Cardinality Matching
+#[derive(Debug)]
 pub struct KorteVygenEdmonds<'a> {
     graph: &'a Graph,
 

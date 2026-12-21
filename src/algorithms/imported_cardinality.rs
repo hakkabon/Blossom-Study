@@ -4,22 +4,21 @@
 //! `implementations/`. This boundary maps their vertex mates back to edge IDs
 //! in the study graph, including graphs with parallel edges.
 
-use super::{MatchingMetadata, MatchingResult};
+use super::{MatchingError, MatchingMetadata, MatchingResult};
 use crate::graph::Graph;
-use std::{collections::BTreeMap, time::Instant};
+use std::time::Instant;
 
 fn adapt(
     graph: &Graph,
     mate: &[usize],
     elapsed_ms: f64,
     phases: usize,
-) -> Result<MatchingResult, String> {
+) -> Result<MatchingResult, MatchingError> {
     if mate.len() != graph.n {
-        return Err(format!(
-            "imported solver returned {} mate entries for {} vertices",
-            mate.len(),
-            graph.n
-        ));
+        return Err(MatchingError::ImportedMateLengthMismatch {
+            entries: mate.len(),
+            vertex_count: graph.n,
+        });
     }
 
     for (u, &partner) in mate.iter().enumerate() {
@@ -27,33 +26,21 @@ fn adapt(
             continue;
         }
         if partner >= graph.n {
-            return Err(format!(
-                "imported solver returned out-of-range mate {partner} for vertex {u} (n = {})",
-                graph.n
-            ));
+            return Err(MatchingError::ImportedMateOutOfRange {
+                vertex: u,
+                mate: partner,
+                vertex_count: graph.n,
+            });
         }
         if partner == u {
-            return Err(format!(
-                "imported solver returned a self-mate at vertex {u}"
-            ));
+            return Err(MatchingError::ImportedSelfMate { vertex: u });
         }
         if mate[partner] != u {
-            return Err(format!(
-                "imported solver returned non-reciprocal mates: vertex {u} has mate {partner}, but vertex {partner} has mate {}",
-                if mate[partner] == usize::MAX {
-                    "none".to_string()
-                } else {
-                    mate[partner].to_string()
-                }
-            ));
-        }
-    }
-
-    let mut original = BTreeMap::new();
-    for (index, edge) in graph.edges.iter().enumerate() {
-        if edge.u != edge.v {
-            let pair = (edge.u.min(edge.v), edge.u.max(edge.v));
-            original.entry(pair).or_insert(index);
+            return Err(MatchingError::ImportedNonReciprocalMates {
+                vertex: u,
+                mate: partner,
+                mate_partner: (mate[partner] != usize::MAX).then_some(mate[partner]),
+            });
         }
     }
 
@@ -62,9 +49,8 @@ fn adapt(
         if partner == usize::MAX || u >= partner {
             continue;
         }
-        let index = *original
-            .get(&(u, partner))
-            .ok_or_else(|| format!("imported solver returned absent edge ({u}, {partner})"))?;
+        let index = find_edge_index(graph, u, partner)
+            .ok_or(MatchingError::ImportedAbsentEdge { u, v: partner })?;
         edges.push(index);
     }
     let cardinality = edges.len();
@@ -84,12 +70,19 @@ fn adapt(
     Ok(result)
 }
 
+fn find_edge_index(graph: &Graph, u: usize, v: usize) -> Option<usize> {
+    graph.adj_edges(u).iter().copied().find(|&edge_index| {
+        let edge = &graph.edges[edge_index];
+        (edge.u == u && edge.v == v) || (edge.u == v && edge.v == u)
+    })
+}
+
 fn edge_pairs(graph: &Graph) -> Vec<(usize, usize)> {
     graph.edges.iter().map(|e| (e.u, e.v)).collect()
 }
 
 /// Gabow's weighted-matching approach to maximum cardinality matching.
-pub fn gabow_maximum_cardinality_matching(graph: &Graph) -> Result<MatchingResult, String> {
+pub fn gabow_maximum_cardinality_matching(graph: &Graph) -> Result<MatchingResult, MatchingError> {
     graph.validate()?;
     let start = Instant::now();
     let g = gabow_matching::Graph::new(graph.n, &edge_pairs(graph));
@@ -103,7 +96,7 @@ pub fn gabow_maximum_cardinality_matching(graph: &Graph) -> Result<MatchingResul
 }
 
 /// Mehlhorn–Nobahari's revised shortest-path phase for Gabow matching.
-pub fn mn_maximum_cardinality_matching(graph: &Graph) -> Result<MatchingResult, String> {
+pub fn mn_maximum_cardinality_matching(graph: &Graph) -> Result<MatchingResult, MatchingError> {
     graph.validate()?;
     let start = Instant::now();
     let g = mn_matching::Graph::new(graph.n, &edge_pairs(graph));

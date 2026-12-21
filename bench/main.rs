@@ -1,6 +1,7 @@
 //! Benchmark runner for completed matching algorithms.
 
 use blossom_study::{
+    BIPARTITE_SOLVERS, MatchingSolver, WEIGHTED_SOLVERS,
     benchmark::compare_general_cardinality,
     graph::{Edge, Graph, generator},
 };
@@ -67,31 +68,13 @@ fn main() {
         .iter()
         .filter(|(_, graph)| graph.n.is_multiple_of(2))
     {
-        let results = [
-            (
-                "primal-dual",
-                blossom_study::minimum_weight_perfect_matching(graph),
-            ),
-            (
-                "blossom-engine",
-                blossom_study::blossom_engine_minimum_weight_perfect_matching(graph),
-            ),
-            (
-                "sparse-blossom",
-                blossom_study::sparse_minimum_weight_perfect_matching(graph),
-            ),
-            (
-                "duan-scaling",
-                blossom_study::duan_minimum_weight_perfect_matching(graph),
-            ),
-        ];
-        for (algorithm, result) in results {
-            match result {
+        for solver in WEIGHTED_SOLVERS {
+            match MatchingSolver::solve(solver, graph) {
                 Ok(result) => println!(
                     "  {:<20} {:>12}: weight={:>10.3}, time={:>8.3} ms",
-                    name, algorithm, result.total_weight, result.metadata.runtime_ms
+                    name, solver.name, result.total_weight, result.metadata.runtime_ms
                 ),
-                Err(error) => println!("  {:<20} {:>12}: {error}", name, algorithm),
+                Err(error) => println!("  {:<20} {:>12}: {error}", name, solver.name),
             }
         }
     }
@@ -100,41 +83,35 @@ fn main() {
     println!("Each size is shown as left+right; every solver receives the same graph.");
     for partition_size in [3, 5, 10, 20] {
         let graph = complete_bipartite_graph(partition_size);
-        let results = [
-            (
-                "hungarian",
-                blossom_study::hungarian_minimum_weight_perfect_matching(&graph, partition_size),
-            ),
-            (
-                "primal-dual",
-                blossom_study::minimum_weight_perfect_matching(&graph),
-            ),
-            (
-                "blossom-engine",
-                blossom_study::blossom_engine_minimum_weight_perfect_matching(&graph),
-            ),
-            (
-                "sparse-blossom",
-                blossom_study::sparse_minimum_weight_perfect_matching(&graph),
-            ),
-            (
-                "duan-scaling",
-                blossom_study::duan_minimum_weight_perfect_matching(&graph),
-            ),
-        ];
-        for (algorithm, result) in results {
-            match result {
+        for solver in BIPARTITE_SOLVERS {
+            match solver.solve(&graph, partition_size) {
                 Ok(result) => println!(
                     "  {:>3}+{:<3} {:>12}: weight={:>10.3}, time={:>8.3} ms",
                     partition_size,
                     partition_size,
-                    algorithm,
+                    solver.name,
                     result.total_weight,
                     result.metadata.runtime_ms
                 ),
                 Err(error) => println!(
                     "  {:>3}+{:<3} {:>12}: {error}",
-                    partition_size, partition_size, algorithm
+                    partition_size, partition_size, solver.name
+                ),
+            }
+        }
+        for solver in WEIGHTED_SOLVERS {
+            match MatchingSolver::solve(solver, &graph) {
+                Ok(result) => println!(
+                    "  {:>3}+{:<3} {:>12}: weight={:>10.3}, time={:>8.3} ms",
+                    partition_size,
+                    partition_size,
+                    solver.name,
+                    result.total_weight,
+                    result.metadata.runtime_ms
+                ),
+                Err(error) => println!(
+                    "  {:>3}+{:<3} {:>12}: {error}",
+                    partition_size, partition_size, solver.name
                 ),
             }
         }

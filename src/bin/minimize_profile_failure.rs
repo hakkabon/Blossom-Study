@@ -2,11 +2,8 @@
 
 use anyhow::{Context, Result, ensure};
 use blossom_study::{
-    FastBlossomMatching,
-    algorithms::{
-        blossom_engine_minimum_weight_perfect_matching, duan_minimum_weight_perfect_matching,
-        minimum_weight_perfect_matching, sparse_minimum_weight_perfect_matching,
-    },
+    FastBlossomMatching, MatchingError,
+    algorithms::{MatchingSolver, find_weighted_solver},
     graph::{Edge, Graph},
 };
 use clap::Parser;
@@ -24,14 +21,11 @@ struct Args {
     error_substring: String,
 }
 
-fn solve(graph: &Graph, name: &str) -> Result<(), String> {
-    match name {
-        "primal-dual" => minimum_weight_perfect_matching(graph).map(|_| ()),
-        "blossom-engine" => blossom_engine_minimum_weight_perfect_matching(graph).map(|_| ()),
-        "sparse-blossom" => sparse_minimum_weight_perfect_matching(graph).map(|_| ()),
-        "duan-scaling" => duan_minimum_weight_perfect_matching(graph).map(|_| ()),
-        _ => Err(format!("unknown weighted solver {name}")),
-    }
+fn solve(graph: &Graph, name: &str) -> Result<(), MatchingError> {
+    let solver = find_weighted_solver(name).ok_or_else(|| MatchingError::UnknownSolver {
+        name: name.to_string(),
+    })?;
+    MatchingSolver::solve(solver, graph).map(|_| ())
 }
 
 fn preserves(n: usize, edges: Vec<Edge>, args: &Args, evaluations: &mut usize) -> bool {
@@ -41,7 +35,8 @@ fn preserves(n: usize, edges: Vec<Edge>, args: &Args, evaluations: &mut usize) -
         .edges
         .len();
     cardinality * 2 == n
-        && solve(&graph, &args.solver).is_err_and(|error| error.contains(&args.error_substring))
+        && solve(&graph, &args.solver)
+            .is_err_and(|error| error.to_string().contains(&args.error_substring))
 }
 
 fn main() -> Result<()> {
