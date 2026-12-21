@@ -18,7 +18,7 @@ pub(crate) fn solve(
     if n == 0 {
         return Ok((vec![], Stats::default()));
     }
-    if n % 2 != 0 {
+    if !n.is_multiple_of(2) {
         return Err(Error::NoPerfectMatching);
     }
     let mut g = Graph::new(n, edges);

@@ -34,9 +34,9 @@ impl Edge {
 pub struct Graph {
     pub n: usize,
     pub edges: Vec<Edge>,
-    // Adjacency lists for sparse iteration
+    // Adjacency lists for sparse iteration, derived from `n` and `edges`.
     #[serde(skip)]
-    pub adj_list: Vec<Vec<usize>>,
+    adj_list: Vec<Vec<usize>>,
 }
 
 impl<'de> Deserialize<'de> for Graph {
@@ -58,6 +58,8 @@ impl<'de> Deserialize<'de> for Graph {
 impl Graph {
     /// Create from an edge list using sparse derived structures.
     ///
+    /// # Panics
+    ///
     /// Panics if an edge endpoint is outside `0..n`; use [`Self::try_from_edges`]
     /// when graph dimensions or edges come from untrusted input.
     pub fn from_edges(n: usize, edges: Vec<Edge>) -> Self {
@@ -65,6 +67,8 @@ impl Graph {
     }
 
     /// Create from edge list without dense matrix (for large graphs).
+    ///
+    /// # Panics
     ///
     /// Panics if an edge endpoint is outside `0..n`; use
     /// [`Self::try_from_edges_sparse`] for fallible construction.
@@ -79,37 +83,98 @@ impl Graph {
 
     /// Create a sparse graph after verifying that every edge endpoint is in `0..n`.
     pub fn try_from_edges_sparse(n: usize, edges: Vec<Edge>) -> Result<Self, String> {
-        for (idx, e) in edges.iter().enumerate() {
-            if e.u >= n || e.v >= n {
-                return Err(format!(
-                    "edge {idx} has endpoint outside 0..{n} (u={}, v={})",
-                    e.u, e.v
-                ));
-            }
-        }
-
-        let mut adj_list = Vec::new();
-        adj_list.try_reserve_exact(n).map_err(|error| {
-            format!("cannot allocate adjacency lists for {n} vertices: {error}")
-        })?;
-        adj_list.resize_with(n, Vec::new);
-        for (idx, e) in edges.iter().enumerate() {
-            adj_list[e.u].push(idx);
-            adj_list[e.v].push(idx);
-        }
-        Ok(Self { n, edges, adj_list })
+        let mut graph = Self {
+            n,
+            edges,
+            adj_list: Vec::new(),
+        };
+        graph.rebuild_adjacency()?;
+        Ok(graph)
     }
 
-    /// Validate endpoints in the public edge list.
+    /// Rebuild the derived adjacency lists from `self.n` and `self.edges`.
     ///
-    /// Graph fields remain public for compatibility, so callers that mutate
-    /// them directly can invalidate a previously constructed graph.
-    pub fn validate(&self) -> Result<(), String> {
+    /// Call this after mutating `n` or `edges` directly. Returns an error if
+    /// an endpoint is outside `0..n` or adjacency storage cannot be allocated.
+    pub fn rebuild_adjacency(&mut self) -> Result<(), String> {
+        self.validate_endpoints()?;
+        let mut adj_list = Vec::new();
+        adj_list.try_reserve_exact(self.n).map_err(|error| {
+            format!(
+                "cannot allocate adjacency lists for {} vertices: {error}",
+                self.n
+            )
+        })?;
+        adj_list.resize_with(self.n, Vec::new);
+        for (idx, edge) in self.edges.iter().enumerate() {
+            adj_list[edge.u].push(idx);
+            adj_list[edge.v].push(idx);
+        }
+        self.adj_list = adj_list;
+        Ok(())
+    }
+
+    fn validate_endpoints(&self) -> Result<(), String> {
         for (idx, edge) in self.edges.iter().enumerate() {
             if edge.u >= self.n || edge.v >= self.n {
                 return Err(format!(
                     "edge {idx} has endpoint outside 0..{} (u={}, v={})",
                     self.n, edge.u, edge.v
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Validate endpoints, finite weights, and derived adjacency consistency.
+    ///
+    /// Graph fields `n` and `edges` remain public for compatibility. After
+    /// mutating them directly, call [`Self::rebuild_adjacency`] so lookups and
+    /// solvers see the updated adjacency lists.
+    pub fn validate(&self) -> Result<(), String> {
+        self.validate_endpoints()?;
+        self.validate_adjacency()?;
+        for (idx, edge) in self.edges.iter().enumerate() {
+            if let Some(weight) = edge.weight
+                && !weight.is_finite()
+            {
+                return Err(format!("edge {idx} has a non-finite weight ({weight})"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Check that the derived adjacency lists match `n` and `edges`.
+    pub fn validate_adjacency(&self) -> Result<(), String> {
+        if self.adj_list.len() != self.n {
+            return Err(format!(
+                "adjacency list has {} entries for {} vertices",
+                self.adj_list.len(),
+                self.n
+            ));
+        }
+
+        let mut occurrences = vec![0_usize; self.edges.len()];
+        for (vertex, incident_edges) in self.adj_list.iter().enumerate() {
+            for &edge_index in incident_edges {
+                let Some(edge) = self.edges.get(edge_index) else {
+                    return Err(format!(
+                        "adjacency list for vertex {vertex} references missing edge {edge_index}"
+                    ));
+                };
+                if edge.u != vertex && edge.v != vertex {
+                    return Err(format!(
+                        "adjacency list for vertex {vertex} references edge {edge_index}, which is not incident to it"
+                    ));
+                }
+                occurrences[edge_index] += 1;
+            }
+        }
+
+        for (edge_index, count) in occurrences.into_iter().enumerate() {
+            if count != 2 {
+                return Err(format!(
+                    "edge {edge_index} appears {count} times in adjacency lists (expected 2)"
                 ));
             }
         }
@@ -124,9 +189,10 @@ impl Graph {
         if u >= self.n || v >= self.n {
             return None;
         }
-        self.adj_list[u].iter().copied().find(|&index| {
-            let edge = &self.edges[index];
-            (edge.u == u && edge.v == v) || (edge.u == v && edge.v == u)
+        self.adj_list.get(u)?.iter().copied().find(|&index| {
+            self.edges
+                .get(index)
+                .is_some_and(|edge| (edge.u == u && edge.v == v) || (edge.u == v && edge.v == u))
         })
     }
 
@@ -315,12 +381,36 @@ impl Graph {
     }
 }
 
+impl TryFrom<(usize, Vec<Edge>)> for Graph {
+    type Error = String;
+
+    fn try_from((n, edges): (usize, Vec<Edge>)) -> Result<Self, Self::Error> {
+        Self::try_from_edges(n, edges)
+    }
+}
+
 /// Generator for random test graphs
 pub mod generator {
     use super::*;
     use rand::{Rng, seq::SliceRandom, thread_rng};
 
+    fn assert_valid_weight_range(weight_range: (f64, f64)) {
+        assert!(
+            weight_range.0.is_finite()
+                && weight_range.1.is_finite()
+                && weight_range.0 < weight_range.1,
+            "weight range must be finite with minimum < maximum, got {weight_range:?}"
+        );
+    }
+
+    /// Build the complete graph on `n` vertices.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `weight_range` is non-finite or empty (`minimum >= maximum`),
+    /// or if edge storage cannot be allocated.
     pub fn complete_graph(n: usize, weight_range: (f64, f64)) -> Graph {
+        assert_valid_weight_range(weight_range);
         let max_edges = n.saturating_mul(n.saturating_sub(1)) / 2;
         let mut edges = Vec::with_capacity(max_edges);
         let mut rng = thread_rng();
@@ -333,7 +423,16 @@ pub mod generator {
         Graph::from_edges(n, edges)
     }
 
+    /// Build a random simple graph with at most `m` distinct edges.
+    ///
+    /// `m` is capped at the maximum number of distinct pairs in `n` vertices.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `weight_range` is non-finite or empty (`minimum >= maximum`),
+    /// or if edge storage cannot be allocated.
     pub fn random_sparse(n: usize, m: usize, weight_range: (f64, f64)) -> Graph {
+        assert_valid_weight_range(weight_range);
         let max_edges = n.saturating_mul(n.saturating_sub(1)) / 2;
         let target = m.min(max_edges);
         if target == 0 {
@@ -371,7 +470,15 @@ pub mod generator {
         Graph::from_edges(n, edges)
     }
 
+    /// Build a rectangular grid graph with `rows` by `cols` vertices.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `rows * cols` overflows `usize`, if `weight_range` is
+    /// non-finite or empty (`minimum >= maximum`), or if edge storage cannot
+    /// be allocated.
     pub fn grid_graph(rows: usize, cols: usize, weight_range: (f64, f64)) -> Graph {
+        assert_valid_weight_range(weight_range);
         let n = rows
             .checked_mul(cols)
             .expect("grid dimensions overflow usize");

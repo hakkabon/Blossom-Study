@@ -205,15 +205,15 @@ impl<'a> Search<'a> {
         let (mut ca, mut cb) = (Some(a0), Some(b0));
         // walk from both ends towards the roots in lock step (Sec. 4)
         let nca = loop {
-            if let Some(a) = ca {
-                if self.mark_b[a] == s {
-                    break a;
-                }
+            if let Some(a) = ca
+                && self.mark_b[a] == s
+            {
+                break a;
             }
-            if let Some(b) = cb {
-                if self.mark_a[b] == s {
-                    break b;
-                }
+            if let Some(b) = cb
+                && self.mark_a[b] == s
+            {
+                break b;
             }
             if let Some(a) = ca {
                 ca = self.parent_even(a);
@@ -306,8 +306,8 @@ impl<'a> Search<'a> {
         let mut next = 2u32;
         let mut ids = std::collections::HashMap::new();
         let mut loose: Vec<(usize, usize)> = Vec::new();
-        for v in 0..n {
-            match self.lab[v] {
+        for (v, &lab) in self.lab.iter().enumerate() {
+            match lab {
                 Lab::Odd => label[v] = 1,
                 Lab::Even => {
                     let r = self.c.dsu.find(v);

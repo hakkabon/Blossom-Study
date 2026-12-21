@@ -121,6 +121,42 @@ fn matching_result_validator_rejects_invalid_edges_and_duplicate_vertices() {
 }
 
 #[test]
+fn graph_validation_rejects_non_finite_edge_weights() {
+    let graph = Graph::from_edges(2, vec![Edge::new(0, 1, Some(f64::NAN))]);
+    let error = graph.validate().unwrap_err();
+    assert!(error.contains("non-finite"));
+}
+
+#[test]
+fn graph_validation_detects_stale_adjacency_and_rebuild_repairs_it() {
+    let mut graph = Graph::from_edges(2, vec![Edge::new(0, 1, None)]);
+    graph.edges.push(Edge::new(0, 1, None));
+    let error = graph.validate().unwrap_err();
+    assert!(error.contains("appears 0 times"));
+
+    graph.rebuild_adjacency().unwrap();
+    assert!(graph.validate().is_ok());
+    assert_eq!(graph.adj_edges(0), &[0, 1]);
+
+    graph.n = 3;
+    let error = graph.validate().unwrap_err();
+    assert!(error.contains("2 entries for 3 vertices"));
+
+    graph.rebuild_adjacency().unwrap();
+    assert!(graph.validate().is_ok());
+    assert!(graph.adj_edges(2).is_empty());
+}
+
+#[test]
+fn graph_try_from_edges_uses_fallible_construction() {
+    let graph = Graph::try_from((2, vec![Edge::new(0, 1, None)])).unwrap();
+    assert!(graph.validate().is_ok());
+
+    let error = Graph::try_from((2, vec![Edge::new(0, 2, None)])).unwrap_err();
+    assert!(error.contains("outside 0..2"));
+}
+
+#[test]
 fn matching_result_validator_rejects_self_loops_and_mutated_graphs() {
     let self_loop = Graph::from_edges(2, vec![Edge::new(0, 0, Some(1.0))]);
     assert!(result(vec![0], 1.0, false).validate(&self_loop).is_err());

@@ -232,15 +232,15 @@ impl<'a> Search<'a> {
         let (mut ca, mut cb) = (Some(a0), Some(b0));
         // climb both paths in parallel: O(|cycle|)
         let nca = loop {
-            if let Some(a) = ca {
-                if self.mark_b[a] == s {
-                    break a;
-                }
+            if let Some(a) = ca
+                && self.mark_b[a] == s
+            {
+                break a;
             }
-            if let Some(b) = cb {
-                if self.mark_a[b] == s {
-                    break b;
-                }
+            if let Some(b) = cb
+                && self.mark_a[b] == s
+            {
+                break b;
             }
             if let Some(a) = ca {
                 ca = self.parent_outer(a);

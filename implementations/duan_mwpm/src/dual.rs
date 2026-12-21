@@ -118,10 +118,11 @@ pub(crate) fn verify(g: &Graph, s: &State, relaxed: bool) {
         let vs = s.leaves(b);
         let mut count = 0;
         for &v in &vs {
-            if let Some(w) = s.mate[v] {
-                if v < w && vs.contains(&w) {
-                    count += 1;
-                }
+            if let Some(w) = s.mate[v]
+                && v < w
+                && vs.contains(&w)
+            {
+                count += 1;
             }
         }
         assert_eq!(count, vs.len() / 2);

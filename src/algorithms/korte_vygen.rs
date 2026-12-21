@@ -140,7 +140,7 @@ impl<'a> KorteVygenEdmonds<'a> {
     fn neighbor_search(&mut self, x: usize) -> Option<(usize, VertexType)> {
         let x_rho = self.rho.find(x);
 
-        for &edge_idx in &self.graph.adj_list[x] {
+        for &edge_idx in self.graph.adj_edges(x) {
             let edge = &self.graph.edges[edge_idx];
             let w = if edge.u == x { edge.v } else { edge.u };
 
@@ -183,7 +183,7 @@ impl<'a> KorteVygenEdmonds<'a> {
         }
 
         // All adjacent outer vertices need to be reconsidered
-        for &edge_idx in &self.graph.adj_list[v] {
+        for &edge_idx in self.graph.adj_edges(v) {
             let edge = &self.graph.edges[edge_idx];
             let w = if edge.u == v { edge.v } else { edge.u };
             if self.scanned[w] {
@@ -412,7 +412,7 @@ impl<'a> KorteVygenEdmonds<'a> {
         }
 
         // Sort by vertex degree for initial greedy matching
-        sorting.sort_by_key(|&v| self.graph.adj_list[v].len());
+        sorting.sort_by_key(|&v| self.graph.adj_edges(v).len());
 
         // Start with greedy matching (each vertex examined is counted as one iteration)
         for &v in &sorting {
@@ -422,7 +422,7 @@ impl<'a> KorteVygenEdmonds<'a> {
 
             self.iterations += 1;
 
-            for &edge_idx in &self.graph.adj_list[v] {
+            for &edge_idx in self.graph.adj_edges(v) {
                 let edge = &self.graph.edges[edge_idx];
                 let w = if edge.u == v { edge.v } else { edge.u };
 

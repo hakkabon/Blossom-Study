@@ -3,5 +3,8 @@ name = "gabow_matching"
 version = "0.1.0"
 edition = "2024"
 
+[lints]
+workspace = true
+
 [dependencies]
 blossom_dsu = { path = "../dsu" }

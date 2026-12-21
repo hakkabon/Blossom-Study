@@ -31,7 +31,7 @@ pub(crate) fn inherit(
     }
     let groups: Vec<Vec<usize>> = old
         .iter()
-        .filter(|(b, _, _)| small[*b] && s.nodes[*b].parent.map_or(true, |p| !small[p]))
+        .filter(|(b, _, _)| small[*b] && s.nodes[*b].parent.is_none_or(|p| !small[p]))
         .map(|(_, vs, _)| vs.clone())
         .collect();
     // Large liquidation, then reweight, then small liquidation. Liquidating a

@@ -84,6 +84,16 @@ Run the independent exact-oracle comparisons with:
 cargo test --test oracle_comparison_test
 ```
 
+The repository is a Cargo workspace covering the root crate and the imported
+implementations under `implementations/`. Run the same checks as CI with:
+
+```bash
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+cargo test --workspace --all-features --locked
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
+```
+
 ---
 
 ## Usage

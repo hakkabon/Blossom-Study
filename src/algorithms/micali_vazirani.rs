@@ -577,7 +577,7 @@ impl MicaliVazirani {
     /// 1. Vertices in `level_queues[i]` explore incident edges (unmatched if even, matched if odd).
     /// 2. Bridges of tenacity $\le 2i + 1$ are processed by DDFS.
     /// 3. Petals formed dynamically assign MAX levels to cycle vertices:
-    ///    $$\text{max\_level}[w] = \text{tenacity} - \text{min\_level}[w]$$
+    ///    $$\text{max\_level}\[w\] = \text{tenacity} - \text{min\_level}\[w\]$$
     ///    and re-enqueue them into `level_queues[max_level]` to propagate reachability through blossoms.
     pub fn run_interleaved_search_phase(
         &mut self,

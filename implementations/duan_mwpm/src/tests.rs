@@ -15,13 +15,12 @@ fn brute(n: usize, es: &[Edge], perfect: bool) -> Option<i128> {
         let rest = mask & !(1 << v);
         let mut best = if perfect { None } else { go(rest, w, perfect) };
         for u in v + 1..w.len() {
-            if rest & (1 << u) != 0 {
-                if let Some(x) = w[v][u] {
-                    if let Some(t) = go(rest & !(1 << u), w, perfect) {
-                        let t = t + x as i128;
-                        best = Some(best.map_or(t, |b| b.max(t)));
-                    }
-                }
+            if rest & (1 << u) != 0
+                && let Some(x) = w[v][u]
+                && let Some(t) = go(rest & !(1 << u), w, perfect)
+            {
+                let t = t + x as i128;
+                best = Some(best.map_or(t, |b| b.max(t)));
             }
         }
         best
