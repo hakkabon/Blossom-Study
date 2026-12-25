@@ -146,3 +146,41 @@ fn test_sparse_mwpm_edge_cases() {
     assert_eq!(res_empty.edges.len(), 0);
     assert_eq!(res_empty.total_weight, 0.0);
 }
+
+#[test]
+fn reused_blossom_ids_do_not_leave_stale_edges() {
+    use blossom_study::algorithms::sparse_minimum_weight_perfect_matching as sparse;
+    use blossom_study::graph::{Edge, Graph};
+    let weighted = [
+        (0, 17, 6),
+        (1, 10, 2),
+        (1, 15, 2),
+        (2, 5, 5),
+        (2, 8, 0),
+        (2, 11, 2),
+        (3, 13, 6),
+        (3, 18, 0),
+        (4, 7, 0),
+        (4, 9, 1),
+        (6, 11, 2),
+        (6, 13, 0),
+        (7, 16, 2),
+        (8, 9, 1),
+        (10, 14, 8),
+        (10, 15, 4),
+        (11, 14, 7),
+        (12, 16, 7),
+        (13, 16, 3),
+        (14, 19, 0),
+        (15, 17, 0),
+        (18, 19, 4),
+    ];
+    let edges = weighted
+        .iter()
+        .map(|&(u, v, w)| Edge::new(u, v, Some(f64::from(w))))
+        .collect();
+    let graph = Graph::from_edges(20, edges);
+    let result = sparse(&graph).expect("graph has a perfect matching");
+    result.validate(&graph).expect("valid matching");
+    assert!(result.is_perfect);
+}

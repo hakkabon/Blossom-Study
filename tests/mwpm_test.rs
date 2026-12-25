@@ -110,3 +110,15 @@ fn test_weighted_solver_public_entry_point() {
     assert!(result.is_perfect);
     assert_eq!(result.total_weight, 3.0);
 }
+
+#[test]
+fn extreme_weight_range_is_an_error_not_a_panic() {
+    use blossom_study::algorithms::minimum_weight_perfect_matching as solve;
+    use blossom_study::graph::{Edge, Graph};
+    let big = 2f64.powi(74);
+    let edges = [(0, 1, 1.0), (2, 3, 1.0), (1, 2, big), (3, 0, big)]
+        .into_iter()
+        .map(|(u, v, w)| Edge::new(u, v, Some(w)))
+        .collect();
+    assert!(solve(&Graph::from_edges(4, edges)).is_err());
+}

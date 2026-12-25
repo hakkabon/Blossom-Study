@@ -317,6 +317,10 @@ pub fn minimum_weight_perfect_matching(graph: &Graph) -> Result<MatchingResult, 
 
     // Cardinality bonus ensures any perfect matching strictly dominates any non-perfect matching
     let cardinality_bonus = cardinality_bonus(graph.n, min_cost, max_cost)?;
+    // The dependency doubles dual values, so leave headroom in i128.
+    if cardinality_bonus > i128::MAX / 4 {
+        return Err(ArithmeticError::InsufficientDualHeadroom.into());
+    }
 
     // 3. Build transformed weight matrix for integer blossom solver
     let mut transformed = vec![0_i128; graph.n * graph.n];

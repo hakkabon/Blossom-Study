@@ -40,9 +40,8 @@ pub struct FastBlossomMatching {
     pub match_pair: Vec<usize>,
 
     // Core structural arrays
-    p: Vec<usize>,      // Parent array for alternating tree
-    orig_p: Vec<usize>, // Helps step out of contracted blossoms correctly
-    label: Vec<i8>,     // Labels: -1 = unvisited, 0 = outer (even), 1 = inner (odd)
+    p: Vec<usize>,  // Parent array for alternating tree
+    label: Vec<i8>, // Labels: -1 = unvisited, 0 = outer (even), 1 = inner (odd)
 
     // Pre-allocated tracking structures
     dsu: Dsu,
@@ -63,7 +62,6 @@ impl FastBlossomMatching {
             adj,
             match_pair: vec![usize::MAX; n],
             p: vec![usize::MAX; n],
-            orig_p: vec![usize::MAX; n],
             label: vec![-1; n],
             dsu: Dsu::new(n),
             vis: vec![0; n],
@@ -104,7 +102,7 @@ impl FastBlossomMatching {
                 }
                 self.vis[u] = self.vis_token;
                 if self.match_pair[u] != usize::MAX {
-                    u = self.dsu.find(self.orig_p[self.match_pair[u]]);
+                    u = self.dsu.find(self.p[self.match_pair[u]]);
                 } else {
                     u = usize::MAX;
                 }
@@ -114,33 +112,36 @@ impl FastBlossomMatching {
         }
     }
 
-    /// Contracts one side of the blossom up to the LCA base (`b`)
-    fn mark_blossom(&mut self, mut v: usize, b: usize, u: usize, q: &mut VecDeque<usize>) {
+    /// Walk one side of the blossom up to its base `b`, redirecting parent
+    /// pointers so augmentation can go either way around the odd cycle.
+    ///
+    /// Contraction is deferred: vertices are only recorded in `members`.
+    /// Merging during the walk would make the rest of an already contracted
+    /// sub-blossom look finished and stop the traversal early.
+    fn mark_blossom(
+        &mut self,
+        mut v: usize,
+        b: usize,
+        mut child: usize,
+        q: &mut VecDeque<usize>,
+        members: &mut Vec<usize>,
+    ) {
         while self.dsu.find(v) != b {
-            let u_next = self.match_pair[v];
-
-            // If the node was odd (inner), it now becomes even (outer)
-            if self.label[u_next] == 1 {
-                self.label[u_next] = 0;
-                q.push_back(u_next);
+            let mate = self.match_pair[v];
+            if self.label[mate] == 1 {
+                self.label[mate] = 0;
+                q.push_back(mate);
             }
-
-            self.p[v] = u;
-            self.orig_p[v] = u;
-
-            // Union both endpoints of the matched edge into the LCA base
-            self.dsu.union_into(v, b);
-            self.dsu.union_into(u_next, b);
-
-            // Backtrack via the parent pointer of the matched pair
-            v = self.orig_p[u_next];
+            members.extend([v, mate]);
+            self.p[v] = child;
+            child = mate;
+            v = self.p[mate];
         }
     }
 
     fn find_augmenting_path(&mut self, root: usize, q: &mut VecDeque<usize>) -> usize {
         self.label.fill(-1);
         self.p.fill(usize::MAX);
-        self.orig_p.fill(usize::MAX);
         self.dsu.reset(self.n);
 
         q.clear();
@@ -165,13 +166,16 @@ impl FastBlossomMatching {
                     self.blossoms_created += 1;
 
                     // Call the DSU loop for nodes along both branches of the cycle
-                    self.mark_blossom(u, base_lca, v, q);
-                    self.mark_blossom(v, base_lca, u, q);
+                    let mut members = Vec::new();
+                    self.mark_blossom(u, base_lca, v, q, &mut members);
+                    self.mark_blossom(v, base_lca, u, q, &mut members);
+                    for member in members {
+                        self.dsu.union_into(member, base_lca);
+                    }
                 }
                 // Case 2: Unvisited node discovered
                 else if self.label[v] == -1 {
                     self.p[v] = u;
-                    self.orig_p[v] = u;
 
                     if self.match_pair[v] == usize::MAX {
                         return v; // Unmatched node found -> Augmenting path complete!

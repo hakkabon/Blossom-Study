@@ -522,14 +522,12 @@ impl MicaliVazirani {
             } else {
                 return None;
             }
+        } else if !next_matched {
+            true
+        } else if !prev_matched {
+            false
         } else {
-            if !next_matched {
-                true
-            } else if !prev_matched {
-                false
-            } else {
-                return None;
-            }
+            return None;
         };
 
         let mut path = vec![curr];

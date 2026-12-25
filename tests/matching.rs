@@ -176,3 +176,24 @@ fn graph_json_contains_only_canonical_fields_and_rebuilds_adjacency() {
     assert_eq!(loaded.adj_edges(0), &[0]);
     assert_eq!(loaded.edge_index(2, 3), Some(1));
 }
+
+#[test]
+fn fast_blossom_augments_through_a_seven_cycle_with_a_pendant() {
+    use blossom_study::algorithms::FastBlossomMatching;
+    use blossom_study::graph::{Edge, Graph};
+    let pairs = [
+        (0, 3),
+        (0, 5),
+        (0, 7),
+        (1, 2),
+        (1, 6),
+        (2, 5),
+        (3, 4),
+        (4, 6),
+    ];
+    let edges = pairs.iter().map(|&(u, v)| Edge::new(u, v, None)).collect();
+    let graph = Graph::from_edges(8, edges);
+    let result = FastBlossomMatching::max_cardinality_matching(&graph);
+    result.validate(&graph).expect("valid matching");
+    assert_eq!(result.edges.len(), 4);
+}

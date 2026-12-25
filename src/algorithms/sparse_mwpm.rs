@@ -316,7 +316,12 @@ impl SparseBlossomSolver {
         }
         self.set_st(b, b);
 
-        self.best_edge[b].clear();
+        // Blossom ids are reused: also drop the neighbours' entries that still
+        // point at the previous blossom which had this id.
+        let stale: Vec<usize> = self.best_edge[b].drain().map(|(x, _)| x).collect();
+        for x in stale {
+            self.best_edge[x].remove(&b);
+        }
         let mut mi = 0;
         while mi < self.flower[b].len() {
             let xs = self.flower[b][mi];
