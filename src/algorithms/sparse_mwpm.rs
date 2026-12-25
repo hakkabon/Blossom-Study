@@ -11,16 +11,14 @@
 //! sub-cubic or strictly `O(V + E)` in all intermediate states.
 
 use crate::algorithms::mwpm::{
-    cardinality_bonus, empty_matching_result, ensure_even_vertex_count,
-    ensure_no_isolated_vertices, ensure_nonempty_filtered_edges, ensure_perfect_mates,
-    filter_edges, matching_total_weight, reconstruct_matched_edges, scale_edge_weights,
-    scaled_cost_bounds, transformed_edge_weight,
+    empty_matching_result, ensure_even_vertex_count, ensure_perfect_mates, matching_total_weight,
+    prepare_bonus_weighted_problem, reconstruct_matched_edges, transformed_edge_weight,
 };
 use crate::algorithms::{
     ArithmeticError, MatchingError, MatchingMetadata, MatchingResult, SparseEdgeError,
 };
 use crate::graph::Graph;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::time::Instant;
 
 /// An internal validated and scaled undirected edge for sparse primal-dual matching.
@@ -86,7 +84,7 @@ pub struct SparseBlossomSolver {
     vis: Vec<usize>,
     flower: Vec<Vec<usize>>,
     parent: Vec<usize>,
-    best_edge: Vec<HashMap<usize, SparseEdge>>,
+    best_edge: Vec<BTreeMap<usize, SparseEdge>>,
     scratch_edges: Vec<SparseEdge>,
     scratch_edge_entries: Vec<(usize, SparseEdge)>,
     q: VecDeque<usize>,
@@ -115,7 +113,7 @@ impl SparseBlossomSolver {
             vis: vec![0; sz],
             flower: vec![Vec::new(); sz],
             parent: vec![0; sz],
-            best_edge: (0..sz).map(|_| HashMap::new()).collect(),
+            best_edge: (0..sz).map(|_| BTreeMap::new()).collect(),
             scratch_edges: Vec::new(),
             scratch_edge_entries: Vec::new(),
             q: VecDeque::new(),
@@ -318,8 +316,8 @@ impl SparseBlossomSolver {
 
         // Blossom ids are reused: also drop the neighbours' entries that still
         // point at the previous blossom which had this id.
-        let stale: Vec<usize> = self.best_edge[b].drain().map(|(x, _)| x).collect();
-        for x in stale {
+        let stale = std::mem::take(&mut self.best_edge[b]);
+        for x in stale.into_keys() {
             self.best_edge[x].remove(&b);
         }
         let mut mi = 0;
@@ -587,43 +585,29 @@ pub fn sparse_minimum_weight_perfect_matching(
 
     let start = Instant::now();
 
-    // 1. Validate, filter, and structurally screen edges
-    let filtered_edges = filter_edges(graph)?;
-    ensure_nonempty_filtered_edges(graph, &filtered_edges)?;
-    ensure_no_isolated_vertices(graph, &filtered_edges)?;
+    // 1. Validate, filter, scale, and compute cardinality-dominating bonus
+    let prepared = prepare_bonus_weighted_problem(graph, ArithmeticError::SparseI128Overflow)?;
 
-    // 2. Exact scaling to integers
-    let scaled_costs = scale_edge_weights(&filtered_edges)?;
-    let (min_cost, max_cost) = scaled_cost_bounds(&scaled_costs);
-    let cardinality_bonus = cardinality_bonus(graph.n, min_cost, max_cost)?;
-
-    // Ensure the weight arithmetic during dual updates cannot overflow i128.
-    // The maximum lab value is w_max ≈ cardinality_bonus; dual deltas are at most w_max,
-    // and blossom labs are doubled, so we conservatively require 4 * cardinality_bonus < i128::MAX.
-    if cardinality_bonus > i128::MAX / 4 {
-        return Err(ArithmeticError::SparseI128Overflow.into());
-    }
-
-    // 3. Build sparse adjacency list (1-indexed for solver)
+    // 2. Build sparse adjacency list (1-indexed for solver)
     let mut adj = vec![Vec::new(); graph.n + 1];
-    for (edge, &cost) in filtered_edges.iter().zip(&scaled_costs) {
-        let weight = transformed_edge_weight(cardinality_bonus, min_cost, cost)?;
+    for (edge, &cost) in prepared.filtered_edges.iter().zip(&prepared.scaled_costs) {
+        let weight = transformed_edge_weight(prepared.cardinality_bonus, prepared.min_cost, cost)?;
         let e1 = SparseEdge::new(edge.u + 1, edge.v + 1, edge.original_index, weight)?;
         let e2 = SparseEdge::new(edge.v + 1, edge.u + 1, edge.original_index, weight)?;
         adj[edge.u + 1].push(e1);
         adj[edge.v + 1].push(e2);
     }
 
-    // 4. Solve using SparseBlossomSolver
+    // 3. Solve using SparseBlossomSolver
     let mut solver = SparseBlossomSolver::new(graph.n, adj);
     let mate = solver.solve();
 
     // Verify perfect matching
     ensure_perfect_mates(graph.n, &mate)?;
 
-    // 5. Reconstruct matched edges
+    // 4. Reconstruct matched edges
     let matched_edges = reconstruct_matched_edges(
-        &filtered_edges,
+        &prepared.filtered_edges,
         mate.iter()
             .enumerate()
             .filter_map(|(u, &partner)| partner.map(|v| (u, v))),

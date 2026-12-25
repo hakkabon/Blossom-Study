@@ -28,12 +28,7 @@ fn documented_cli_workflow_succeeds() {
     );
     assert!(String::from_utf8_lossy(&cardinality.stdout).contains("is_perfect=true"));
 
-    for solver in [
-        "gabow-heuristic",
-        "gabow", // legacy CLI alias
-        "gabow-weighted-approach",
-        "mehlhorn-nobahari",
-    ] {
+    for solver in ["gabow-weighted-approach", "mehlhorn-nobahari"] {
         let output = run(&["--algorithm", solver, "max-cardinality", "-i", graph_path]);
         assert!(
             output.status.success(),
@@ -217,7 +212,7 @@ fn generic_benchmark_runner_labels_and_checks_cardinality_solvers() {
             "weight_ranges": [[1.0, 2.0], [-5.0, -4.0]],
             "runs_per_config": 2,
             "seed": 12345,
-            "algorithms": ["fast_blossom", "gabow", "primal-dual"]
+            "algorithms": ["fast_blossom", "mn", "primal-dual"]
         }"#,
     )
     .expect("benchmark config should be written");
@@ -237,7 +232,7 @@ fn generic_benchmark_runner_labels_and_checks_cardinality_solvers() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("maximum-cardinality"));
     assert!(stdout.contains("fast-blossom"));
-    assert!(stdout.contains("gabow-heuristic"));
+    assert!(stdout.contains("mehlhorn-nobahari"));
     assert!(stdout.contains("minimum-weight-perfect"));
 
     let results_path = output_path.join("bench_results.json");
@@ -273,13 +268,17 @@ fn generic_benchmark_runner_labels_and_checks_cardinality_solvers() {
             let fast = signatures
                 .get(&(range_minimum.to_bits(), run, "fast-blossom".to_string()))
                 .unwrap();
-            let gabow = signatures
-                .get(&(range_minimum.to_bits(), run, "gabow-heuristic".to_string()))
+            let mn = signatures
+                .get(&(
+                    range_minimum.to_bits(),
+                    run,
+                    "mehlhorn-nobahari".to_string(),
+                ))
                 .unwrap();
             let weighted = signatures
                 .get(&(range_minimum.to_bits(), run, "primal-dual".to_string()))
                 .unwrap();
-            assert_eq!(fast, gabow);
+            assert_eq!(fast, mn);
             assert_eq!(fast, weighted);
         }
         let run_one = signatures

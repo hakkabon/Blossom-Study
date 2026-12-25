@@ -36,7 +36,7 @@
 
 use std::time::Instant;
 
-use super::mwpm::{WeightScaler, filter_edges};
+use super::mwpm::{WeightScaler, ensure_dense_vertex_limit, filter_edges};
 use super::{ArithmeticError, MatchingError, MatchingMetadata, MatchingResult};
 use crate::graph::Graph;
 
@@ -57,6 +57,10 @@ impl HungarianSolver {
         hungarian_minimum_weight_perfect_matching(graph, self.left_size)
     }
 }
+
+/// Practical vertex limit for `hungarian` dense `k × k` cost matrix
+/// (~512 MB at `k = 4,096`, `n = 8,192`).
+pub const DENSE_HUNGARIAN_MAX_VERTICES: usize = 8_192;
 
 /// Solve balanced bipartite MWPM with the partition split at `left_size`.
 pub fn hungarian_minimum_weight_perfect_matching(
@@ -81,6 +85,7 @@ pub fn hungarian_minimum_weight_perfect_matching(
             metadata: MatchingMetadata::default(),
         });
     }
+    ensure_dense_vertex_limit("hungarian", graph.n, DENSE_HUNGARIAN_MAX_VERTICES)?;
 
     let filtered = filter_edges(graph)?;
 

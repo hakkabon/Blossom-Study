@@ -336,6 +336,12 @@ pub enum MatchingError {
     },
     /// The sparse solver cannot represent a vertex count as `u32`.
     SparseVertexCountExceedsU32 { max_vertices: usize },
+    /// A dense-matrix solver's practical vertex limit was exceeded.
+    DenseMatrixTooLarge {
+        solver: &'static str,
+        vertex_count: usize,
+        max_vertices: usize,
+    },
     /// A bipartite graph has no perfect matching.
     NoBipartitePerfectMatching { blocked_left: Option<usize> },
 }
@@ -484,6 +490,14 @@ impl fmt::Display for MatchingError {
                     "sparse solver supports at most {max_vertices} vertices"
                 )
             }
+            Self::DenseMatrixTooLarge {
+                solver,
+                vertex_count,
+                max_vertices,
+            } => write!(
+                formatter,
+                "{solver} dense matrix supports at most {max_vertices} vertices (graph has n = {vertex_count})"
+            ),
             Self::NoBipartitePerfectMatching { blocked_left } => match blocked_left {
                 Some(left) => write!(
                     formatter,

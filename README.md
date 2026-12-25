@@ -22,7 +22,6 @@ blossom-study/
 │       ├── error.rs        # Typed matching, validation, and arithmetic errors
 │       ├── registry.rs     # Unified solver traits and named registries
 │       ├── general_cardinality.rs # Compatibility re-exports for the registry
-│       ├── gabow_heuristic.rs # Gabow-inspired heuristic cardinality solver
 │       ├── micali_vazirani/ # Experimental phased Micali–Vazirani track
 │       │   ├── mod.rs      # State, budget, and public API
 │       │   ├── search.rs   # Parity BFS, bridge processing, DDFS
@@ -38,7 +37,6 @@ blossom-study/
 │       ├── sparse_mwpm.rs  # Sparse event-driven experiment
 │       └── korte_vygen.rs  # Reference-only implementation
 ├── tests/
-│   ├── gabow_heuristic_test.rs # Gabow-inspired heuristic tests
 │   ├── micali_vazirani_test.rs # Micali–Vazirani tests, nested petals, and oracle checks
 │   ├── property_test.rs    # Property-based graph and solver invariants
 │   ├── fuzz_test.rs        # Deterministic seeded parser/solver fuzz harness
@@ -71,7 +69,6 @@ blossom-study/
 ### Working Features
 - ✅ **Conventional Blossom Cardinality** (`fast-blossom`): Edmonds blossom contraction with timestamp-based LCA and DSU.
 - ✅ **Gabow-family cardinality implementations**: `gabow-weighted-approach` builds a tight-edge auxiliary graph from an Edmonds search; `mehlhorn-nobahari` uses the revised shortest-path search. Their source is kept in separate, small modules under `implementations/`.
-- 🧪 **Gabow-inspired heuristic** (`gabow-heuristic`; CLI alias `gabow`): uses a phased search in the original graph and an Edmonds-style single-path fallback when the phase stalls. It does **not** construct the paper's tight-edge auxiliary graph $H$. The fallback aims to find missed augmenting paths, but its completeness has not been proved for this code; neither maximum-cardinality correctness on arbitrary graphs nor the paper's $O(m\sqrt n)$ bound follows from the available tests. Regressions cover the eight-vertex false optimum and a path-tracing cycle after a batch augmentation.
 - ⚠️ **Experimental Micali–Vazirani research track** (`micali-vazirani`): parity levels, bridge tenacity, DDFS proposals, and petal unrolling. Nested-petal discovery and the complete algorithm have not been independently established as complete. Recursive path and petal certificates share a configurable safety budget (default 100,000 explored states); exceeding it returns an error rather than risking an unbounded search or claiming a maximum. This is not a dependable general-purpose solver and the published MV time bound does **not** apply.
 - ✅ **Shared DSU**: fast blossom, the Gabow tracks, the MV petal search, and the retained Korte–Vygen reference use `implementations/dsu/`. Directed contraction keeps the requested blossom base; ordinary union reports its chosen root.
 - ✅ **Hopcroft–Karp Bipartite Matching** (`hopcroft-karp`): $O(m \sqrt{n})$ multi-phase bipartite maximum cardinality matching.
@@ -91,9 +88,10 @@ blossom-study/
 Use the benchmark commands below for measurements on your machine. The generic runner excludes experimental Micali–Vazirani. Criterion includes a separately named MV level-search-only development group, which is not an end-to-end solver benchmark. No MV timing constitutes a comparison with the published algorithm or evidence for its asymptotic bound. See [benchmark records](bench/records/README.md) for a saved, seeded smoke run and its measurement limits.
 
 For time and peak-process-memory profiles by graph size, density, and weight
-range, use the [per-solver profiler](bench/profiles/README.md). Its saved
-baseline includes two reproducible `blossom-engine` false-infeasibility cases
-at 80 vertices; the reduced graphs are kept with the profile records.
+range, use the [per-solver profiler](bench/profiles/README.md). The two
+80-vertex `blossom-engine` false-infeasibility cases recorded in the saved
+2026-11-12 baseline now solve with the same optimal weights as `primal-dual`
+and are guarded as permanent regressions in `tests/weighted_regressions_test.rs`.
 
 Run the independent exact-oracle comparisons with:
 
@@ -127,9 +125,6 @@ cargo run -- generate -n 20 -t grid --seed 7 -o grid.json
 
 # Maximum cardinality matching using Fast Blossom (default)
 cargo run -- max-cardinality -i graph.json
-
-# Gabow-inspired heuristic (the older CLI spelling `gabow` remains an alias)
-cargo run -- --algorithm gabow-heuristic max-cardinality -i graph.json
 
 # Phased Gabow-family cardinality solvers
 cargo run -- --algorithm gabow-weighted-approach max-cardinality -i graph.json
@@ -166,11 +161,10 @@ cargo bench --bench matching
 ```
 
 The general-graph cardinality comparisons run `fast-blossom`,
-`gabow-heuristic`, `gabow-weighted-approach`, and `mehlhorn-nobahari` on identical graphs, validate each returned matching, and
+`gabow-weighted-approach`, and `mehlhorn-nobahari` on identical graphs, validate each returned matching, and
 require their cardinalities to agree before displaying timings. This agreement
 is a comparison check, not an optimality proof; the dedicated small-graph
-oracle tests provide independent correctness evidence. The Gabow-inspired
-implementation is labeled as a heuristic and makes no $O(m\sqrt n)$ claim.
+oracle tests provide independent correctness evidence.
 The separate `duan-scaling` Criterion group uses small weighted graphs and
 checks its answer against the weighted baseline before timing. The imported
 scaling code intentionally omits the paper's fast search data structures;
@@ -216,7 +210,6 @@ measurement; use Criterion's reported measurements for benchmark comparisons.
 | Solver | `iterations` | `augmentations` | Other counters |
 |---|---|---|---|
 | `fast-blossom` | Alternating-forest queue vertices processed | Successful augmenting paths | `blossoms_created` counts contraction events; expansion and dual-update counters are uninstrumented |
-| `gabow-heuristic` | Outer heuristic search phases | Paths augmented, including fallback single-path augmentations | Blossom contractions counted; expansion and dual-update counters are uninstrumented |
 | `gabow-weighted-approach`, `mehlhorn-nobahari` | Number of phases returned by the imported crate | Reported matching cardinality, not an internal augmentation counter | Blossom and dual-update counters are not exposed by the adapters |
 | `micali-vazirani` | Solver phases | Paths augmented | Petals/blossoms created counted; expansion and dual-update counters are uninstrumented. The Criterion development group measures only level search and has no end-to-end solver counter comparison |
 | `hopcroft-karp` | Adjacency entries examined by BFS and DFS | Successful shortest augmenting paths | Blossom and dual-update counters are not applicable |
@@ -234,7 +227,6 @@ measurement; use Criterion's reported measurements for benchmark comparisons.
 
 - **`fast-blossom` — conventional Edmonds baseline.** Searches from exposed vertices, contracts odd cycles around a lowest common ancestor, and augments one path at a time. It is the simple general-graph comparator, not an MV or Gabow implementation. Literature: [Edmonds (1965)](https://doi.org/10.4153/CJM-1965-045-4); [Galil's survey (1986)](https://doi.org/10.1145/6462.6502).
 - **`micali-vazirani` — experimental MV research track, not a production solver.** Alternating parity levels and tenacity-ordered bridges feed a DDFS/petal search; certified paths are unrolled and augmented in phases. Nested-petal behavior is covered by targeted regressions, but complete correctness has not been established. Exact recursive certificate searches are capped at a configurable number of explored states per solve (default 100,000, adjustable with `with_search_budget` or `set_search_budget`) and report `SearchBudgetExceeded` if they reach the cap. This prevents unbounded fallback work but can reject otherwise solvable inputs; it does not establish completeness or the published $O(m\sqrt n)$ bound. The generic benchmark runner excludes this solver; Criterion measures only its explicitly labeled level-search phase. Literature: [Micali–Vazirani (1980)](https://doi.org/10.1109/SFCS.1980.12); [Vazirani's proof](https://arxiv.org/abs/2012.03582).
-- **`gabow-heuristic` — experimental Gabow-inspired track.** Uses a multi-root alternating search and DSU blossom contraction, then tries candidate augmenting bridges. It traces paths using parent pointers in the original graph and skips paths that overlap a committed augmentation. When the phased search stalls, an Edmonds-style single-path search tries to find a missed augmenting path. A matching is maximum-cardinality exactly when no augmenting path exists; the fallback's completeness has not been proved for this implementation, although it passes the project's finite oracles and differential tests. This is distinct from [Ansaripour, Danaei, and Mehlhorn (2024)](https://arxiv.org/abs/2409.14849): their phase one maintains dual/tight-edge information and builds an auxiliary graph $H$; phase two finds paths in $H$. No $O(m\sqrt n)$ bound is claimed for this Rust version. The CLI also accepts the legacy alias `gabow`.
 - **`gabow-weighted-approach` — phased cardinality.** The first phase runs an Edmonds primal-dual search with cardinality-encoding weights and contracts positive blossoms into a tight-edge graph $H$. The second phase finds disjoint augmenting paths in $H$, lifts them, and augments. Source: `implementations/gabow_matching/`. Literature: [Gabow (2017)](https://arxiv.org/abs/1703.03998).
 - **`mehlhorn-nobahari` — revised phased cardinality.** Replaces the first phase with the paper's direct shortest-augmenting-path search, then constructs $H$ and lifts a maximal path set. Source: `implementations/mn_matching/`. Literature: [Mehlhorn and Nobahari (2026)](https://arxiv.org/abs/2603.22909).
 
@@ -247,9 +239,9 @@ measurement; use Criterion's reported measurements for benchmark comparisons.
 
 These are in-repository weighted matching studies with distinct state representations. Their measured behavior should be compared on the same graph families; a common framework does not imply identical complexity or robustness.
 
-- **`primal-dual` — weighted baseline.** Filters the graph's edges, converts finite `f64` costs to exact scaled `i128` values when representable, then builds a dense symmetric matrix with a cardinality-dominating bonus for `integer-blossom::max_weight_matching`. It returns an error if scaling or the bonus overflows `i128`. The repository adapter does not expose the dependency's blossom or dual counters. Background: [Galil (1986)](https://doi.org/10.1145/6462.6502).
-- **`blossom-engine` — independent weighted state machine.** Makes blossom creation, dual adjustments and path lifting explicit for study; it solves the same weighted matching problem through a separate implementation. Background: [Edmonds (1965)](https://doi.org/10.1145/321250.321261); [Galil (1986)](https://doi.org/10.1145/6462.6502).
-- **`sparse-blossom` — event-driven sparse experiment.** Uses incident-edge maps rather than a dense weight matrix, while retaining weighted blossom/dual operations. Its amortized bound is not proved here. Background: [Kolmogorov's Blossom V paper (2009)](https://pub.ista.ac.at/~vnk/papers/blossom5.pdf) for a contrasting mature weighted implementation.
+- **`primal-dual` — weighted baseline.** Filters the graph's edges, converts finite `f64` costs to exact scaled `i128` values when representable, then builds a dense symmetric matrix with a cardinality-dominating bonus for `integer-blossom::max_weight_matching`. Memory is $O(V^2)$ and capped at 4,096 vertices (`DenseMatrixTooLarge` above that); use `sparse-blossom` or `duan-scaling` for larger graphs. It returns an error if scaling or the bonus overflows `i128`. The repository adapter does not expose the dependency's blossom or dual counters. Background: [Galil (1986)](https://doi.org/10.1145/6462.6502).
+- **`blossom-engine` — independent weighted state machine.** Makes blossom creation, dual adjustments and path lifting explicit for study; it solves the same weighted matching problem through a separate implementation. Its dense `(2V+1) × (2V+1)` edge matrix uses $O(V^2)$ memory and is capped at 2,048 vertices (`DenseMatrixTooLarge` above that). Background: [Edmonds (1965)](https://doi.org/10.1145/321250.321261); [Galil (1986)](https://doi.org/10.1145/6462.6502).
+- **`sparse-blossom` — event-driven sparse experiment.** Uses incident-edge `BTreeMap`s for deterministic iteration order rather than a dense weight matrix, while retaining weighted blossom/dual operations. Its amortized bound is not proved here. Background: [Kolmogorov's Blossom V paper (2009)](https://pub.ista.ac.at/~vnk/papers/blossom5.pdf) for a contrasting mature weighted implementation.
 - **`duan-scaling` — Liquidationist integer scaling study.** Carries duals and inherited blossoms across bits, liquidates blossoms, and uses SearchOne before final perfection. The source preserves its BSD notice and implementation notes in `implementations/duan_mwpm/`. It omits the specialized data structures needed for the paper's $O(m\sqrt n\log(nN))$ bound. The adapter preserves exact costs only if a common binary scaling fits signed 64-bit integers; otherwise it reports an error. Literature: [Duan, Pettie, and Su (2017)](https://arxiv.org/abs/1411.1919).
 
 The `duan-scaling` benchmark adapter disables the solver's expensive internal

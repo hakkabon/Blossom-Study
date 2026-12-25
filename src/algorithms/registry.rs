@@ -102,10 +102,6 @@ fn fast_blossom(graph: &Graph) -> Result<MatchingResult, MatchingError> {
     Ok(super::FastBlossomMatching::max_cardinality_matching(graph))
 }
 
-fn gabow_heuristic(graph: &Graph) -> Result<MatchingResult, MatchingError> {
-    Ok(super::gabow_heuristic_matching(graph))
-}
-
 fn micali_vazirani(graph: &Graph) -> Result<MatchingResult, MatchingError> {
     MicaliVazirani::new(graph)
         .max_cardinality_matching(graph)
@@ -115,9 +111,7 @@ fn micali_vazirani(graph: &Graph) -> Result<MatchingResult, MatchingError> {
 /// Solvers admitted to end-to-end general-cardinality comparisons.
 ///
 /// Experimental Micali–Vazirani is excluded because it can return an
-/// uncertified-result error. Inclusion of the Gabow-inspired heuristic means
-/// it participates in checked comparisons, not that its completeness is
-/// proved. Bipartite Hopcroft–Karp has its own category.
+/// uncertified-result error. Bipartite Hopcroft–Karp has its own category.
 pub const GENERAL_CARDINALITY_SOLVERS: &[GeneralCardinalitySolver] = &[
     SolverDescriptor {
         name: "fast-blossom",
@@ -126,14 +120,6 @@ pub const GENERAL_CARDINALITY_SOLVERS: &[GeneralCardinalitySolver] = &[
         goal: SolverGoal::Standard,
         aliases: &["fast"],
         solve: fast_blossom,
-    },
-    SolverDescriptor {
-        name: "gabow-heuristic",
-        role: "Gabow-inspired heuristic; completeness and time bound unproved",
-        problem: MatchingProblem::MaximumCardinality,
-        goal: SolverGoal::Standard,
-        aliases: &["gabow"],
-        solve: gabow_heuristic,
     },
     SolverDescriptor {
         name: "gabow-weighted-approach",

@@ -16,13 +16,13 @@ from pathlib import Path
 
 MASK = (1 << 64) - 1
 GENERAL_SOLVERS = (
-    "fast-blossom", "gabow-heuristic", "gabow-weighted-approach",
+    "fast-blossom", "gabow-weighted-approach",
     "mehlhorn-nobahari", "micali-vazirani", "primal-dual",
     "blossom-engine", "sparse-blossom", "duan-scaling",
 )
 BIPARTITE_SOLVERS = ("hopcroft-karp", "fast-blossom", "hungarian", "primal-dual")
 CARDINALITY = {
-    "fast-blossom", "gabow-heuristic", "gabow-weighted-approach",
+    "fast-blossom", "gabow-weighted-approach",
     "mehlhorn-nobahari", "micali-vazirani", "hopcroft-karp",
 }
 EXPERIMENTAL = {"micali-vazirani"}

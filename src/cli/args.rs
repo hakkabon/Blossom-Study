@@ -27,9 +27,6 @@ pub enum Algorithm {
     FastBlossom,
     /// Experimental Micali–Vazirani track (may reject uncertified results)
     MicaliVazirani,
-    /// Gabow-inspired heuristic; completeness and time bound are unproved
-    #[value(name = "gabow-heuristic", alias = "gabow")]
-    Gabow,
     /// Gabow's 2017 weighted matching approach to cardinality
     GabowWeightedApproach,
     /// Mehlhorn–Nobahari revision of Gabow's phased algorithm
@@ -42,7 +39,6 @@ impl Algorithm {
         match self {
             Self::FastBlossom => "fast-blossom",
             Self::MicaliVazirani => "micali-vazirani",
-            Self::Gabow => "gabow-heuristic",
             Self::GabowWeightedApproach => "gabow-weighted-approach",
             Self::MehlhornNobahari => "mehlhorn-nobahari",
         }
@@ -53,7 +49,6 @@ impl Algorithm {
         match name {
             "fast-blossom" => Some(Self::FastBlossom),
             "micali-vazirani" => Some(Self::MicaliVazirani),
-            "gabow-heuristic" => Some(Self::Gabow),
             "gabow-weighted-approach" => Some(Self::GabowWeightedApproach),
             "mehlhorn-nobahari" => Some(Self::MehlhornNobahari),
             _ => None,

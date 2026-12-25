@@ -27,7 +27,6 @@ fn general_cardinality_registry_compares_named_solvers_on_the_same_graph() {
             .collect::<Vec<_>>(),
         [
             "fast-blossom",
-            "gabow-heuristic",
             "gabow-weighted-approach",
             "mehlhorn-nobahari"
         ]

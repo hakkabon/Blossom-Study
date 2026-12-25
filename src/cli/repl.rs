@@ -34,7 +34,7 @@ pub(crate) fn run_repl(initial_load: Option<String>, initial_algorithm: Algorith
         "Commands: load <file>, max, min, graph, edges, result, save <file>, algo <name>, quit"
     );
     println!(
-        "Cardinality algorithms: fast_blossom, gabow-heuristic (alias: gabow), gabow_weighted_approach, mehlhorn_nobahari, micali_vazirani (experimental)"
+        "Cardinality algorithms: fast-blossom, gabow-weighted-approach, mehlhorn-nobahari, micali-vazirani (experimental)"
     );
     println!("File formats: JSON (.json), DIMACS (.dimacs, .dat, .txt)");
     println!();
@@ -58,7 +58,7 @@ pub(crate) fn run_repl(initial_load: Option<String>, initial_algorithm: Algorith
                     "algo" | "algorithm" => {
                         if parts.len() < 2 {
                             println!(
-                                "Usage: algo <fast_blossom|gabow-heuristic|gabow_weighted_approach|mehlhorn_nobahari|micali_vazirani>"
+                                "Usage: algo <fast-blossom|gabow-weighted-approach|mehlhorn-nobahari|micali-vazirani>"
                             );
                             println!("Current: {:?}", current_algorithm);
                             continue;
@@ -73,7 +73,7 @@ pub(crate) fn run_repl(initial_load: Option<String>, initial_algorithm: Algorith
                             };
                         let Some(algorithm) = candidate else {
                             println!(
-                                "Unknown algorithm: {}. Use 'fast_blossom', 'gabow-heuristic', 'gabow_weighted_approach', 'mehlhorn_nobahari', or 'micali_vazirani'",
+                                "Unknown algorithm: {}. Use 'fast-blossom', 'gabow-weighted-approach', 'mehlhorn-nobahari', or 'micali-vazirani'",
                                 parts[1]
                             );
                             continue;

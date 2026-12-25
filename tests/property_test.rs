@@ -113,7 +113,7 @@ proptest! {
         let expected = cardinality_oracle(&graph);
         let results = compare_general_cardinality(&graph)
             .map_err(|error| TestCaseError::fail(error.to_string()))?;
-        prop_assert_eq!(results.len(), 4);
+        prop_assert_eq!(results.len(), 3);
         for entry in results {
             entry
                 .result
@@ -240,8 +240,6 @@ fn registry_lookups_cover_aliases_and_reject_unknown_names() {
     for (alias, canonical) in [
         ("fast", "fast-blossom"),
         ("fast_blossom", "fast-blossom"),
-        ("gabow", "gabow-heuristic"),
-        ("gabow_heuristic", "gabow-heuristic"),
         ("gabow_weighted_approach", "gabow-weighted-approach"),
         ("mn", "mehlhorn-nobahari"),
         ("mehlhorn_nobahari", "mehlhorn-nobahari"),

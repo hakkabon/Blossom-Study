@@ -43,7 +43,8 @@ pub struct WeightScaler {
 }
 
 impl WeightScaler {
-    /// Extracts exact IEEE-754 binary floating point representation: `value = mantissa * 2^exponent`.
+    /// Extracts exact IEEE-754 binary floating-point representation with trailing
+    /// binary zeros stripped: `value = mantissa * 2^exponent`.
     #[inline]
     pub fn exact_parts(value: f64) -> (i128, i32) {
         if value == 0.0 {
@@ -53,16 +54,18 @@ impl WeightScaler {
         let sign = if bits >> 63 == 0 { 1_i128 } else { -1_i128 };
         let biased_exponent = ((bits >> 52) & 0x7ff) as i32;
         let fraction = bits & ((1_u64 << 52) - 1);
-        if biased_exponent == 0 {
+        let (raw_mantissa, raw_exponent) = if biased_exponent == 0 {
             // Subnormal number
-            (sign * i128::from(fraction), -1074)
+            (fraction, -1074)
         } else {
             // Normal number
-            (
-                sign * i128::from(fraction | (1_u64 << 52)),
-                biased_exponent - 1023 - 52,
-            )
-        }
+            (fraction | (1_u64 << 52), biased_exponent - 1023 - 52)
+        };
+        let trailing_zeros = raw_mantissa.trailing_zeros();
+        (
+            sign * i128::from(raw_mantissa >> trailing_zeros),
+            raw_exponent + trailing_zeros as i32,
+        )
     }
 
     /// Creates a new `WeightScaler` from a slice of candidate edge weights.
@@ -87,6 +90,9 @@ impl WeightScaler {
 
         let shift = u32::try_from(exponent - self.common_exponent)
             .map_err(|_| ArithmeticError::ExponentShiftOverflow)?;
+        if shift >= 127 {
+            return Err(ArithmeticError::WeightPrecisionOverflow);
+        }
 
         1_i128
             .checked_shl(shift)
@@ -191,6 +197,26 @@ pub(crate) fn ensure_no_isolated_vertices(
     Ok(())
 }
 
+/// Practical vertex limit for `primal-dual` (`integer-blossom`) dense matrix
+/// allocation (~256 MB for the transformed `i128` matrix at 4,096 vertices).
+pub const DENSE_PRIMAL_DUAL_MAX_VERTICES: usize = 4_096;
+
+/// Rejects inputs exceeding a dense-matrix solver's practical vertex limit.
+pub(crate) fn ensure_dense_vertex_limit(
+    solver: &'static str,
+    vertex_count: usize,
+    max_vertices: usize,
+) -> Result<(), MatchingError> {
+    if vertex_count > max_vertices {
+        return Err(MatchingError::DenseMatrixTooLarge {
+            solver,
+            vertex_count,
+            max_vertices,
+        });
+    }
+    Ok(())
+}
+
 /// Filters a graph's edges and checks that a perfect matching is not already
 /// ruled out by missing or isolated edges.
 pub(crate) fn validated_mwpm_edges(graph: &Graph) -> Result<Vec<FilteredEdge>, MatchingError> {
@@ -288,6 +314,34 @@ pub(crate) fn matching_total_weight(graph: &Graph, matched_edges: &[usize]) -> f
         .sum()
 }
 
+pub(crate) struct BonusWeightedProblem {
+    pub filtered_edges: Vec<FilteredEdge>,
+    pub scaled_costs: Vec<i128>,
+    pub min_cost: i128,
+    pub cardinality_bonus: i128,
+}
+
+/// Validates, filters, scales, and computes the cardinality-dominating bonus
+/// for general-graph MWPM solvers.
+pub(crate) fn prepare_bonus_weighted_problem(
+    graph: &Graph,
+    headroom_error: ArithmeticError,
+) -> Result<BonusWeightedProblem, MatchingError> {
+    let filtered_edges = validated_mwpm_edges(graph)?;
+    let scaled_costs = scale_edge_weights(&filtered_edges)?;
+    let (min_cost, max_cost) = scaled_cost_bounds(&scaled_costs);
+    let cardinality_bonus = cardinality_bonus(graph.n, min_cost, max_cost)?;
+    if cardinality_bonus > i128::MAX / 4 {
+        return Err(headroom_error.into());
+    }
+    Ok(BonusWeightedProblem {
+        filtered_edges,
+        scaled_costs,
+        min_cost,
+        cardinality_bonus,
+    })
+}
+
 /// Result for the empty graph, whose perfect matching is trivially empty.
 pub(crate) fn empty_matching_result() -> MatchingResult {
     MatchingResult {
@@ -306,40 +360,32 @@ pub fn minimum_weight_perfect_matching(graph: &Graph) -> Result<MatchingResult, 
         return Ok(empty_matching_result());
     }
 
+    ensure_dense_vertex_limit("primal-dual", graph.n, DENSE_PRIMAL_DUAL_MAX_VERTICES)?;
+
     let start = Instant::now();
 
-    // 1. Validate, filter, and structurally screen edges
-    let filtered_edges = validated_mwpm_edges(graph)?;
+    // 1. Validate, filter, scale, and compute cardinality-dominating bonus
+    let prepared =
+        prepare_bonus_weighted_problem(graph, ArithmeticError::InsufficientDualHeadroom)?;
 
-    // 2. Exact scaling to integers
-    let scaled_costs = scale_edge_weights(&filtered_edges)?;
-    let (min_cost, max_cost) = scaled_cost_bounds(&scaled_costs);
-
-    // Cardinality bonus ensures any perfect matching strictly dominates any non-perfect matching
-    let cardinality_bonus = cardinality_bonus(graph.n, min_cost, max_cost)?;
-    // The dependency doubles dual values, so leave headroom in i128.
-    if cardinality_bonus > i128::MAX / 4 {
-        return Err(ArithmeticError::InsufficientDualHeadroom.into());
-    }
-
-    // 3. Build transformed weight matrix for integer blossom solver
+    // 2. Build transformed weight matrix for integer blossom solver
     let mut transformed = vec![0_i128; graph.n * graph.n];
 
-    for (edge, &cost) in filtered_edges.iter().zip(&scaled_costs) {
-        let weight = transformed_edge_weight(cardinality_bonus, min_cost, cost)?;
+    for (edge, &cost) in prepared.filtered_edges.iter().zip(&prepared.scaled_costs) {
+        let weight = transformed_edge_weight(prepared.cardinality_bonus, prepared.min_cost, cost)?;
         transformed[edge.u * graph.n + edge.v] = weight;
         transformed[edge.v * graph.n + edge.u] = weight;
     }
 
-    // 4. Solve maximum weight matching via integer_blossom
+    // 3. Solve maximum weight matching via integer_blossom
     let mate = integer_blossom::max_weight_matching(&transformed, graph.n);
 
     // Verify perfect matching
     ensure_perfect_mates(graph.n, &mate)?;
 
-    // 5. Reconstruct matched edges
+    // 4. Reconstruct matched edges
     let matched_edges = reconstruct_matched_edges(
-        &filtered_edges,
+        &prepared.filtered_edges,
         mate.iter()
             .enumerate()
             .filter_map(|(u, &partner)| partner.map(|v| (u, v))),

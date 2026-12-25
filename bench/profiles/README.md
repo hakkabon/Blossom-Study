@@ -4,7 +4,7 @@
 one solver in each child process. It measures the child's wall time and peak
 resident set size (RSS) with POSIX `wait4`. The worker also reports the
 solver's own elapsed time. General graphs cover `fast-blossom`,
-`gabow-heuristic`, `gabow-weighted-approach`, `mehlhorn-nobahari`, experimental
+`gabow-weighted-approach`, `mehlhorn-nobahari`, experimental
 `micali-vazirani`, `primal-dual`, `blossom-engine`, `sparse-blossom`, and
 `duan-scaling`. Bipartite graphs compare `hopcroft-karp` with `fast-blossom`
 and Hungarian with `primal-dual`.
@@ -47,21 +47,22 @@ the experimental MV track is recorded but does not determine that exit code.
 
 ## Saved 2026-11-12 baseline
 
-The [baseline directory](2026-11-12-baseline/) contains 312 measurements:
-20, 40, and 80 total vertices for both general and bipartite families; 20%
-and 100% requested density; `[1,100)` and `[-1000,1000)` weights; two runs per
-cell. The profiler recorded **310 successful invocations and two
-`blossom-engine` errors** on planted-perfect 80-vertex general graphs. The
-other weighted solvers returned matching weights that agreed on those two
-graphs. The [reduced failure graphs](2026-11-12-baseline/failures/) retain 45
-and 55 edges, respectively, and remain feasible according to Fast Blossom.
-These are current solver defects, so the profiling command returns a nonzero
-status. The raw rows remain available for investigation; `summary.csv` leaves
-failed samples out of medians and reports their reduced `ok_samples` count.
+The [baseline directory](2026-11-12-baseline/) contains 312 historical
+measurements from 2026-11-12: 20, 40, and 80 total vertices for both general
+and bipartite families; 20% and 100% requested density; `[1,100)` and
+`[-1000,1000)` weights; two runs per cell. At that revision, the profiler
+recorded 310 successful invocations and two `blossom-engine` errors on
+planted-perfect 80-vertex general graphs (plus rows for the now-retired
+`gabow-heuristic`). Both `blossom-engine` defects have since been fixed:
+both [reduced failure graphs](2026-11-12-baseline/failures/) (retaining 45
+and 55 edges, respectively) now solve correctly with the same minimum weights
+as `primal-dual` and are preserved as regression tests in
+`tests/weighted_regressions_test.rs`. The historical baseline artifacts remain
+for reference (`summary.csv` excludes the original failed samples from medians
+and reports their reduced `ok_samples` count).
 
 Two runs per cell and graphs of at most 80 vertices are enough to locate
 trends and failures, but they do not support performance rankings or
 asymptotic claims. Repeat on larger inputs and multiple machines before
-drawing those conclusions. The published time bounds of the experimental MV,
-Gabow-inspired heuristic, and simplified Duan scaling code are not established
-by these measurements.
+drawing those conclusions. The published time bounds of the experimental MV
+and simplified Duan scaling code are not established by these measurements.

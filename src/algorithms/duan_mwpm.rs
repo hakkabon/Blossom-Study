@@ -7,8 +7,8 @@
 use super::{
     ArithmeticError, MatchingError, MatchingMetadata, MatchingResult,
     mwpm::{
-        ensure_even_vertex_count, filter_edges, matching_total_weight, reconstruct_matched_edges,
-        scale_edge_weights,
+        empty_matching_result, ensure_even_vertex_count, matching_total_weight,
+        reconstruct_matched_edges, scale_edge_weights, validated_mwpm_edges,
     },
 };
 use crate::graph::Graph;
@@ -26,8 +26,11 @@ pub fn duan_minimum_weight_perfect_matching(
     graph: &Graph,
 ) -> Result<MatchingResult, MatchingError> {
     ensure_even_vertex_count(graph.n)?;
+    if graph.n == 0 {
+        return Ok(empty_matching_result());
+    }
     let start = Instant::now();
-    let filtered = filter_edges(graph)?;
+    let filtered = validated_mwpm_edges(graph)?;
     let scaled = scale_edge_weights(&filtered)?;
     let unit = scaled
         .iter()

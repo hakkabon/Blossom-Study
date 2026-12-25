@@ -20,10 +20,9 @@ use std::collections::VecDeque;
 use std::time::Instant;
 
 use super::mwpm::{
-    cardinality_bonus, empty_matching_result, ensure_even_vertex_count,
-    ensure_no_isolated_vertices, ensure_nonempty_filtered_edges, ensure_perfect_mates,
-    filter_edges, matching_total_weight, reconstruct_matched_edges, scale_edge_weights,
-    scaled_cost_bounds, transformed_edge_weight,
+    empty_matching_result, ensure_dense_vertex_limit, ensure_even_vertex_count,
+    ensure_perfect_mates, matching_total_weight, prepare_bonus_weighted_problem,
+    reconstruct_matched_edges, transformed_edge_weight,
 };
 use super::{ArithmeticError, MatchingError};
 use super::{MatchingMetadata, MatchingResult};
@@ -627,26 +626,24 @@ pub fn blossom_engine_minimum_weight_perfect_matching(
     BlossomEngine::new().solve(graph)
 }
 
+/// Practical vertex limit for `blossom-engine` dense object matrices
+/// (~600 MB at 2,048 vertices).
+pub const DENSE_BLOSSOM_ENGINE_MAX_VERTICES: usize = 2_048;
+
 fn solve_minimum_weight_perfect(graph: &Graph) -> Result<MatchingResult, MatchingError> {
-    let started = Instant::now();
-    let filtered = filter_edges(graph)?;
     ensure_even_vertex_count(graph.n)?;
     if graph.n == 0 {
         return Ok(empty_matching_result());
     }
-    ensure_nonempty_filtered_edges(graph, &filtered)?;
-    ensure_no_isolated_vertices(graph, &filtered)?;
+    ensure_dense_vertex_limit("blossom-engine", graph.n, DENSE_BLOSSOM_ENGINE_MAX_VERTICES)?;
 
-    let scaled = scale_edge_weights(&filtered)?;
-    let (minimum, maximum) = scaled_cost_bounds(&scaled);
-    let bonus = cardinality_bonus(graph.n, minimum, maximum)?;
-    if bonus > i128::MAX / 4 {
-        return Err(ArithmeticError::InsufficientDualHeadroom.into());
-    }
+    let started = Instant::now();
+    let prepared =
+        prepare_bonus_weighted_problem(graph, ArithmeticError::InsufficientDualHeadroom)?;
 
     let mut solver = PrimalDualSolver::new(graph.n);
-    for (edge, &cost) in filtered.iter().zip(&scaled) {
-        let weight = transformed_edge_weight(bonus, minimum, cost)?;
+    for (edge, &cost) in prepared.filtered_edges.iter().zip(&prepared.scaled_costs) {
+        let weight = transformed_edge_weight(prepared.cardinality_bonus, prepared.min_cost, cost)?;
         solver.add_edge(edge.u + 1, edge.v + 1, weight);
     }
 
@@ -663,7 +660,7 @@ fn solve_minimum_weight_perfect(graph: &Graph) -> Result<MatchingResult, Matchin
     }
 
     let matched_edges = reconstruct_matched_edges(
-        &filtered,
+        &prepared.filtered_edges,
         mates
             .iter()
             .enumerate()

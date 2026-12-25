@@ -112,13 +112,57 @@ fn test_weighted_solver_public_entry_point() {
 }
 
 #[test]
+fn weight_scaler_strips_trailing_zeros_to_widen_range() {
+    let big = 2f64.powi(100);
+    assert_eq!(WeightScaler::exact_parts(1.0), (1, 0));
+    assert_eq!(WeightScaler::exact_parts(big), (1, 100));
+
+    let scaler = WeightScaler::new(&[1.0, big]);
+    assert_eq!(scaler.to_integer(1.0).unwrap(), 1);
+    assert_eq!(scaler.to_integer(big).unwrap(), 1_i128 << 100);
+}
+
+#[test]
 fn extreme_weight_range_is_an_error_not_a_panic() {
     use blossom_study::algorithms::minimum_weight_perfect_matching as solve;
     use blossom_study::graph::{Edge, Graph};
-    let big = 2f64.powi(74);
+    let big = 2f64.powi(126);
     let edges = [(0, 1, 1.0), (2, 3, 1.0), (1, 2, big), (3, 0, big)]
         .into_iter()
         .map(|(u, v, w)| Edge::new(u, v, Some(w)))
         .collect();
     assert!(solve(&Graph::from_edges(4, edges)).is_err());
+}
+
+#[test]
+fn dense_solvers_reject_inputs_above_practical_vertex_limit() {
+    use blossom_study::algorithms::{
+        MatchingError, blossom_engine_minimum_weight_perfect_matching,
+        hungarian_minimum_weight_perfect_matching, mwpm::DENSE_PRIMAL_DUAL_MAX_VERTICES,
+    };
+
+    let oversized_general = Graph::from_edges(DENSE_PRIMAL_DUAL_MAX_VERTICES + 2, Vec::new());
+    assert!(matches!(
+        minimum_weight_perfect_matching(&oversized_general),
+        Err(MatchingError::DenseMatrixTooLarge {
+            solver: "primal-dual",
+            ..
+        })
+    ));
+    assert!(matches!(
+        blossom_engine_minimum_weight_perfect_matching(&oversized_general),
+        Err(MatchingError::DenseMatrixTooLarge {
+            solver: "blossom-engine",
+            ..
+        })
+    ));
+
+    let oversized_bipartite = Graph::from_edges(8_194, Vec::new());
+    assert!(matches!(
+        hungarian_minimum_weight_perfect_matching(&oversized_bipartite, 4_097),
+        Err(MatchingError::DenseMatrixTooLarge {
+            solver: "hungarian",
+            ..
+        })
+    ));
 }
